@@ -158,7 +158,7 @@ fn normalize_title(value: &str) -> String {
 }
 
 /// 给出首选镜像对应的级联顺序；不在列表中的镜像不会被自动尝试。
-fn adapters(provider: &str) -> CommandResult<&'static [&'static str]> {
+pub(super) fn adapters(provider: &str) -> CommandResult<&'static [&'static str]> {
     // Official .osz downloads require the lazer OAuth scope, unavailable to OPP.
     // Offer the official website in the UI; never send ordinary OAuth tokens to mirrors.
     // Hinai's own cascade can stall, so only use it when explicitly selected.

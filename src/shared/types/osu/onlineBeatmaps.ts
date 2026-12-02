@@ -1,5 +1,5 @@
 // 从 types/osu.ts 按域拆分；types/osu.ts 是对外的 barrel，消费方导入路径不变。
-import type { Ruleset } from "./common";
+import type { CommandError, OsuClient, Ruleset } from "./common";
 import type { BeatmapDownloadProvider } from "./localResources";
 
 export interface OnlineBeatmapSearchQuery {
@@ -182,15 +182,6 @@ export interface BeatmapDownloadItem {
   allow_extra_difficulties?: boolean;
 }
 
-export interface BeatmapDownloadRequest {
-  destination: string;
-  items: BeatmapDownloadItem[];
-  provider: BeatmapDownloadProvider | "none";
-  overwrite: boolean;
-  include_video: boolean;
-  open_after_download?: boolean;
-}
-
 export interface BeatmapDownloadFailure {
   beatmapset_id: number;
   title: string;
@@ -231,4 +222,39 @@ export interface BeatmapDownloadProgress {
   bytes_per_second?: number;
   completed_paths?: string[];
   destination?: string;
+}
+
+export type BeatmapDownloadTarget =
+  | { kind: "beatmapsets"; items: BeatmapDownloadItem[]; client: OsuClient | null }
+  | { kind: "collection"; folder_ids: string[]; write_back: boolean; limit?: number; beatmapset_ids?: number[] };
+
+export interface BeatmapDownloadJobRequest {
+  title: string;
+  destination: string;
+  provider: BeatmapDownloadProvider;
+  include_video: boolean;
+  overwrite: boolean;
+  target: BeatmapDownloadTarget;
+}
+
+export interface BeatmapDownloadJob {
+  id: number;
+  sequence: number;
+  title: string;
+  phase: "queued" | "checking" | "downloading" | "installing" | "writing" | "completed" | "failed" | "cancelled";
+  cancelling: boolean;
+  destination: string;
+  provider: BeatmapDownloadProvider;
+  client: OsuClient | null;
+  collection: boolean;
+  remaining_items?: number;
+  progress: BeatmapDownloadProgress;
+  rate: number | null;
+  message: string | null;
+  result: BeatmapDownloadResult | null;
+  imported: number;
+  import_errors: string[];
+  written_folders: number | null;
+  write_deferred: boolean;
+  error: CommandError | null;
 }

@@ -11,7 +11,7 @@ import { desktopApi } from "../../shared/lib/tauri";
 import type { AnySimilarityResult, ManiaGameMod, ManiaKeyCount, ManiaSimilarityQueryRequest, ManiaSimilarityQueryResponse, ManiaSimilarityRecommendationResponse, ManiaSimilarityResult, SimilarityIndexStatus, SimilarityRecommendationKind, SimilaritySource } from "../../shared/types/osu";
 import { openCollectionDialog } from "../collections/events";
 import { normalizePreviewUrl } from "../online-beatmaps/filters";
-import { resolveDefaultDownloadProvider } from "../online-beatmaps/downloadProvider";
+import { requestBeatmapDownload } from "../beatmap-downloads/api";
 import { settingsQueryKey, useSettings } from "../settings/api";
 import { similarityIndexStatusKey, similarityRecommendationKey, useSimilarityIndexStatus, useSimilarityQuery, useSimilarityRecommendation } from "./api";
 import { createManiaSimilarityRequest } from "./defaults";
@@ -68,9 +68,6 @@ export function ManiaSimilarBeatmapsPage() {
   const [filterToday, setFilterToday] = useState(() => getFilterTodayRecommended("mania"));
   const [configuring, setConfiguring] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
-  const [downloadId, setDownloadId] = useState<number | null>(null);
-  const [downloadDirectory, setDownloadDirectory] = useState<string | null>(null);
   const [playingId, setPlayingId] = useState<number | null>(null);
   const [previewLoadingId, setPreviewLoadingId] = useState<number | null>(null);
   const [recommendationCompleting, setRecommendationCompleting] = useState(false);
@@ -161,13 +158,11 @@ export function ManiaSimilarBeatmapsPage() {
     catch (error) { setNotice(errorMessage(error)); } finally { setConfiguring(false); }
   }
 
-  async function download(result: ManiaSimilarityResult) {
-    if (!result.online_url) return;
-    let destination = downloadDirectory ?? settings.data?.beatmap_download_directory ?? "";
-    if (!destination) { destination = await desktopApi.chooseBeatmapDownloadDirectory(null) ?? ""; if (!destination) return; setDownloadDirectory(destination); if (settings.data) { const saved = await desktopApi.updateSettings({ ...settings.data, beatmap_download_directory: destination }); queryClient.setQueryData(settingsQueryKey, saved); } }
-    setDownloadId(result.beatmap_id); setDownloadNotice(null);
-    try { const value = await desktopApi.downloadOnlineBeatmapsets({ destination, provider: resolveDefaultDownloadProvider(settings.data), overwrite: false, include_video: settings.data?.include_video_in_beatmap_downloads ?? true, items: [{ beatmapset_id: result.beatmapset_id, artist: result.artist, title: result.title }] }); setDownloadNotice(value.completed ? `已下载到：${value.destination}` : `下载已处理；保存位置：${value.destination}`); }
-    catch (error) { setNotice(errorMessage(error)); } finally { setDownloadId(null); }
+  function download(result: ManiaSimilarityResult) {
+    return requestBeatmapDownload({
+      title: `相似谱面 · ${result.title}`,
+      items: [{ beatmapset_id: result.beatmapset_id, artist: result.artist, title: result.title }],
+    });
   }
   async function togglePreview(result: ManiaSimilarityResult) {
     if (!result.online_url) return;
@@ -192,9 +187,8 @@ export function ManiaSimilarBeatmapsPage() {
   return <>
     <SimilarityHistoryDialog open={historyOpen} title="今日 Mania 推荐历史" entries={history} onClose={() => setHistoryOpen(false)} onChoose={(result: AnySimilarityResult) => { if (result.ruleset === "mania" && result.online_url) { setHistoryOpen(false); openOnline(result); } }} />
     <SimilarityMessage message={notice ?? (similarityQuery.error || similarityRecommendation.error ? errorMessage(similarityQuery.error ?? similarityRecommendation.error) : null)} onClose={() => { setNotice(null); similarityQuery.reset(); similarityRecommendation.reset(); }} />
-    <SimilarityMessage message={downloadNotice} tone="status" onClose={() => setDownloadNotice(null)} />
     {showHome ? <><SimilarityHome busy={busy} ruleset="mania" searchValue={searchText} onSearchValueChange={setSearchText} onChoose={runSource} onChooseFile={() => void chooseFile()} onRecommend={recommend} onHistory={() => { setHistory(getTodayRecommendationHistory("mania")); setHistoryOpen(true); }} filterToday={filterToday} onFilterTodayChange={(enabled) => { setFilterToday(enabled); setFilterTodayRecommended("mania", enabled); }} status={<><span>Mania 索引已就绪 · {status.record_count?.toLocaleString() ?? "已校验"} 条记录</span><button type="button" disabled={statusQuery.isFetching} onClick={() => statusQuery.revalidate()}>重新校验</button><button type="button" onClick={() => void chooseIndex()}>更换目录</button></>} /><div className="mx-auto -mt-16 flex max-w-[820px] justify-center">{modControls}</div></> : stageResult && source ? <SimilarityStage
-      result={stageResult} source={source} index={selectedIndex} total={results.length || unfilteredResults.length} emptyMessage={results.length ? null : "请重新打开筛选调整条件；来源谱面和当前舞台会保持不变。"} recommendation={Boolean(recommendation)} playing={playingId === stageResult.beatmap_id} previewLoading={previewLoadingId === stageResult.beatmap_id} downloading={downloadId === stageResult.beatmap_id} completing={recommendationCompleting}
+      result={stageResult} source={source} index={selectedIndex} total={results.length || unfilteredResults.length} emptyMessage={results.length ? null : "请重新打开筛选调整条件；来源谱面和当前舞台会保持不变。"} recommendation={Boolean(recommendation)} playing={playingId === stageResult.beatmap_id} previewLoading={previewLoadingId === stageResult.beatmap_id} completing={recommendationCompleting}
       onHome={resetResultState}
       onDisplayed={() => { if (recommendation && selected) recordDisplayedRecommendation(selected, "mania"); }}
       onPrevious={() => setSelectedKey(results[selectedIndex - 1] ? resultKey(results[selectedIndex - 1]) : null)} onNext={() => setSelectedKey(results[selectedIndex + 1] ? resultKey(results[selectedIndex + 1]) : null)} onPreview={() => void togglePreview(stageResult)} onDownload={() => void download(stageResult)}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { resolveDefaultDownloadProvider } from "./downloadProvider";
+import { resolveDefaultDownloadProvider } from "./providers";
 
 describe("resolveDefaultDownloadProvider", () => {
   it.each(["sayobot", "osudirect", "nekoha", "hinai", "catboy", "nerinyan"] as const)(

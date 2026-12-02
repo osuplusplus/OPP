@@ -22,6 +22,7 @@ pub use browser::*;
 mod tests;
 
 pub use archive::import_collection_archive;
+pub(crate) use downloads::{collection_download_items, install_job_downloads};
 pub use downloads::{get_collection_download_items, install_collection_downloads};
 pub use models::*;
 pub use service::CollectionService;
@@ -32,6 +33,7 @@ pub use stable::{
     list_collections, preview_collection_refresh, refresh_collections, remove_collection_entry,
     rename_collection, restore_collection_backup, write_stable_collections,
 };
+pub(crate) use stable::{refresh_impl, write_stable_for_download};
 pub use task::{begin_collection_task, cancel_collection_task};
 
 // 分页查询命令：收藏夹摘要 + 条目分页，避免前端整包拉取大收藏夹数据。

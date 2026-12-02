@@ -150,6 +150,8 @@ export function browserPreviewValue<T>(command: string, args?: Record<string, un
     }
     return { ruleset: "osu", target: { ...target, source: "index", analyzer_version: 4, normalization_version: 1 }, results, dynamic_profile: dynamicProfile } as T;
   }
+  if (command === "beatmap_download_jobs") return [] as T;
+  if (command === "beatmap_download_default_directory") return null as T;
   if (command === "update_settings") return args?.settings as T;
   if (command === "ignore_update_version") return {
     ...(browserPreviewValue<AppSettings>("get_settings") ?? {}),

@@ -3,6 +3,7 @@ import * as Tooltip from "@radix-ui/react-tooltip";
 import { HashRouter } from "react-router-dom";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AppConnectionGate } from "./app/AppConnectionGate";
+import { DownloadCenter } from "./features/beatmap-downloads/DownloadCenter";
 import { TitleBar } from "./shared/components/TitleBar";
 import { useSettings } from "./features/settings/api";
 import { Button } from "./shared/components/ui";
@@ -111,7 +112,7 @@ export default function App() {
       <ShutdownChoice />
       <NotificationViewport />
       <HashRouter>
-        <TitleBar />
+        <TitleBar actions={<DownloadCenter />} />
         <LocalDatabaseGate><AppConnectionGate /></LocalDatabaseGate>
       </HashRouter>
     </Tooltip.Provider>

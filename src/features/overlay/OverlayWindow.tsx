@@ -1,3 +1,5 @@
+import { DownloadDialogHost } from "../beatmap-downloads/DownloadDialog";
+import { dismissDownloadConfirmations, useDownloadConfirmation } from "../beatmap-downloads/api";
 import { useEffect, useState } from "react";
 import { desktopApi } from "../../shared/lib/tauri";
 import type { AppSettings } from "../../shared/types/osu";
@@ -57,6 +59,7 @@ export function OverlayWindow() {
   const [mode, setMode] = useState<OverlayMode>("hidden");
   const [tab, setTab] = useState<PanelTab>("search");
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const confirmation = useDownloadConfirmation();
   const mpActivity = useMpStatus();
   const irc = useIrcStatus();
   const chat = useChat(mode === "panel" && tab === "chat");
@@ -75,7 +78,10 @@ export function OverlayWindow() {
         if (!disposed) setSettings(value);
       })
       .catch(() => {});
-    const subscriptions = [desktopApi.onOverlayModeChanged((next) => setMode(next))];
+    const subscriptions = [desktopApi.onOverlayModeChanged((next) => {
+      if (next !== "panel") dismissDownloadConfirmations();
+      setMode(next);
+    })];
     return () => {
       disposed = true;
       subscriptions.forEach((pending) => void pending.then((unlisten) => unlisten()));
@@ -84,7 +90,7 @@ export function OverlayWindow() {
 
   // 面板内按 Esc 收起（Steam 式）；后端会广播模式事件同步回 UI。
   useEffect(() => {
-    if (mode !== "panel") return;
+    if (mode !== "panel" || confirmation) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -93,7 +99,7 @@ export function OverlayWindow() {
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [mode]);
+  }, [mode, confirmation]);
 
   const enterMode = (next: OverlayMode) => {
     setMode(next);
@@ -163,8 +169,9 @@ export function OverlayWindow() {
           ✕
         </button>
       </header>
+      <DownloadDialogHost settings={settings} defaultClient="stable" />
       {tab === "search" ? (
-        <DirectPanel settings={settings} mpActivity={mpActivity} />
+        <DirectPanel mpActivity={mpActivity} />
       ) : (
         <ChatPanel settings={settings} entries={chat.entries} irc={irc} />
       )}

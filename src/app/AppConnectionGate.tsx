@@ -1,6 +1,8 @@
 import { useEffect, useRef } from "react";
 import { markInteractive } from "../shared/lib/performance";
 import { ModeProvider, useMode } from "./ModeContext";
+import { DownloadDialogHost } from "../features/beatmap-downloads/DownloadDialog";
+import { useSettings } from "../features/settings/api";
 import { AppRoutes } from "./AppRoutes";
 import { AppLoading } from "./AppLoading";
 import { AuthSetup } from "../features/auth/AuthSetup";
@@ -18,9 +20,16 @@ function ConnectedApplication() {
     <ModeProvider>
       <CareerBootstrap />
       <AppRoutes />
+      <ConnectedDownloadDialog />
       <TournamentPoolHost />
     </ModeProvider>
   );
+}
+
+function ConnectedDownloadDialog() {
+  const { client } = useMode();
+  const settings = useSettings();
+  return <DownloadDialogHost defaultClient={client} settings={settings.data} />;
 }
 
 function CareerBootstrap() {

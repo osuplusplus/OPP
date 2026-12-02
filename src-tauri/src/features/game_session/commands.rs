@@ -3,6 +3,7 @@
 use super::*;
 use crate::error::{CommandError, CommandResult};
 use crate::state::AppState;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, State};
 
 /// 返回监视循环缓存的最新客户端状态快照（不触发即时进程扫描）。
@@ -26,28 +27,44 @@ pub fn get_game_status(state: State<'_, AppState>) -> CommandResult<GameStatusSn
 pub async fn open_beatmap_files(
     client: LocalClient,
     archive_paths: Vec<String>,
-    state: State<'_, AppState>,
+    app: AppHandle,
+) -> CommandResult<BeatmapOpenResult> {
+    open_download_archives(client, archive_paths, app, Arc::default()).await
+}
+
+pub(crate) async fn open_download_archives(
+    client: LocalClient,
+    archive_paths: Vec<String>,
+    app: AppHandle,
+    cancel: Arc<AtomicBool>,
 ) -> CommandResult<BeatmapOpenResult> {
     use crate::infrastructure::logging::{finish_span, global};
     let span = global().map(|log| log.operation("game_session", "open_beatmap_files"));
     let result = async {
         if client == LocalClient::Stable {
             let (opened, failures) =
-                crate::features::collections::downloads::import_archives_into_stable_songs(
-                    &state,
-                    &archive_paths,
-                )?;
+                crate::infrastructure::tasks::blocking_io("open_stable_beatmap_files", move || {
+                    crate::features::collections::downloads::import_archives_with_cancel(
+                        &app.state(),
+                        &archive_paths,
+                        &cancel,
+                    )
+                })
+                .await??;
             return Ok(BeatmapOpenResult {
                 opened,
                 failed: failures.len(),
                 failures,
             });
         }
-        let target = game_launch_target(client, &state)?;
+        let target = game_launch_target(client, &app.state())?;
         let mut opened = 0usize;
         let mut failures = Vec::new();
         let total = archive_paths.len();
         for (index, value) in archive_paths.into_iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
             let path = PathBuf::from(&value);
             let valid = path.is_file()
                 && path

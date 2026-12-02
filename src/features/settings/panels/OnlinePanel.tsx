@@ -2,6 +2,7 @@ import { FolderOpen, Volume2 } from "lucide-react";
 import { Button, Card, SectionTitle } from "../../../shared/components/ui";
 import { desktopApi } from "../../../shared/lib/tauri";
 import type { AppSettings, BeatmapDownloadProvider } from "../../../shared/types/osu";
+import { downloadProviders } from "../../beatmap-downloads/providers";
 import { OnlineSourceCredit } from "./OnlineSourceCredit";
 import { Toggle } from "./Toggle";
 
@@ -46,7 +47,7 @@ export function OnlinePanel({
       <Card className={className}>
         <SectionTitle
           title="谱面下载"
-          description="设置在线谱面和相似谱面快捷下载使用的默认镜像与保存位置。"
+          description="设置下载弹窗预填的镜像、保存位置和导入偏好。"
         />
         <label className="mt-5 block">
           <span className="mb-2 block text-sm font-medium text-slate-300">默认下载源</span>
@@ -59,22 +60,17 @@ export function OnlinePanel({
             })}
             value={settings.default_beatmap_download_provider}
           >
-            <option value="sayobot">小夜（Sayobot，推荐）</option>
-            <option value="osudirect">osu.direct</option>
-            <option value="nekoha">Nekoha Mirror</option>
-            <option value="catboy">Catboy</option>
-            <option value="nerinyan">Nerinyan</option>
-            <option value="hinai">Hinai Mirror（仅手动选择）</option>
+            {downloadProviders.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
           <span className="mt-2 block text-xs leading-5 text-slate-500">
-            下载失败时仍会自动尝试其他可用镜像；下载队列中可以临时切换，不会改动此默认值。
+            选中的镜像优先使用，失败时会自动回退。每次下载可在确认弹窗里调整。
           </span>
         </label>
         <OnlineSourceCredit />
         <div className="mt-4 rounded-xl border border-white/[.1] bg-white/[.035] p-4">
           <p className="text-xs text-slate-500">当前默认位置</p>
           <p className="mt-1 break-all text-sm text-slate-200">
-            {settings.beatmap_download_directory ?? "Windows 下载目录"}
+            {settings.beatmap_download_directory ?? "系统下载目录"}
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
             <Button onClick={() => void chooseDownloadDirectory()} size="sm" variant="secondary">
@@ -91,7 +87,7 @@ export function OnlinePanel({
         <div className="mt-3">
           <Toggle
             checked={settings.include_video_in_beatmap_downloads}
-            description="开启后下载完整谱面包（可能包含背景视频，文件更大）；关闭后会向镜像请求不含视频的版本。该偏好适用于在线谱面、相似谱面、收藏夹和 BeatmapHub 补全下载。"
+            description="预选下载含视频的曲包。可在每次确认时调整。"
             label="下载谱面时包含视频"
             onChange={(value) => void save({ ...settings, include_video_in_beatmap_downloads: value })}
           />
@@ -99,7 +95,7 @@ export function OnlinePanel({
         <div className="mt-3">
           <Toggle
             checked={settings.open_downloaded_beatmaps_after_download}
-            description="下载成功后用系统默认程序打开每个新下载的 .osz 文件，osu! 会自动导入这些谱面。此选项同时适用于在线批量下载和相似谱面的快捷下载。"
+            description="普通下载默认选中当前客户端用于导入。关闭时默认仅保存曲包。"
             label="下载完成后自动打开谱面"
             onChange={(value) => void save({ ...settings, open_downloaded_beatmaps_after_download: value })}
           />

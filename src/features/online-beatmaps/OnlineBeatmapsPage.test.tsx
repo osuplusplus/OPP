@@ -4,10 +4,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Link, MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { OnlineBeatmapsPage } from "./OnlineBeatmapsPage";
-import { downloadSession } from "./downloadSession";
+import { removeDownloadSelection } from "../beatmap-downloads/api";
+import { DownloadCenter } from "../beatmap-downloads/DownloadCenter";
+import { DownloadDialogHost } from "../beatmap-downloads/DownloadDialog";
 import type { OnlineBeatmapset } from "../../shared/types/osu";
 
-const api = vi.hoisted(() => ({ getLocalIndexStatus: vi.fn(), queryLocalBeatmapPresence: vi.fn(), searchOnlineBeatmapsets: vi.fn(), getOnlineBeatmapset: vi.fn(), getOnlineBeatmapBackground: vi.fn(), getOnlineBeatmap: vi.fn(), collectOnlineBeatmapsets: vi.fn(), openExternal: vi.fn(), onBeatmapDownloadProgress: vi.fn(), downloadOnlineBeatmapsets: vi.fn(), cancelOnlineBeatmapDownload: vi.fn() }));
+const api = vi.hoisted(() => ({ getLocalIndexStatus: vi.fn(), queryLocalBeatmapPresence: vi.fn(), searchOnlineBeatmapsets: vi.fn(), getOnlineBeatmapset: vi.fn(), getOnlineBeatmapBackground: vi.fn(), getOnlineBeatmap: vi.fn(), collectOnlineBeatmapsets: vi.fn(), openExternal: vi.fn(), onBeatmapDownloadJob: vi.fn(), getBeatmapDownloadJobs: vi.fn(), getBeatmapDownloadDefaultDirectory: vi.fn(), submitBeatmapDownload: vi.fn() }));
 const localPreferences = vi.hoisted(() => ({ show_local_beatmap_presence: true, local_beatmap_presence_scope: "all" }));
 vi.mock("../../shared/lib/tauri", () => ({ desktopApi: api }));
 vi.mock("../../app/ModeContext", () => ({ useMode: () => ({ ruleset: "osu" }) }));
@@ -19,10 +21,10 @@ vi.mock("./BeatmapsetDetailDialog", () => ({ BeatmapsetDetailDialog: ({ beatmaps
 const makeSet = (id: number): OnlineBeatmapset => ({ id, title: `Song ${id}`, artist: "Artist", creator: "Mapper", status: "ranked", covers: { cover: `cover-${id}.jpg` }, beatmaps: [{ id: id * 10, beatmapset_id: id, difficulty_rating: 5, mode: "osu", status: "ranked", total_length: 120, version: "Insane" }] });
 function mount(url = "/online/beatmaps", nextLink?: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  return render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[url]}>{nextLink ? <Link to={nextLink}>Open linked beatmap</Link> : null}<OnlineBeatmapsPage /></MemoryRouter></QueryClientProvider>);
+  return render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[url]}>{nextLink ? <Link to={nextLink}>Open linked beatmap</Link> : null}<DownloadCenter /><DownloadDialogHost defaultClient="stable" /><OnlineBeatmapsPage /></MemoryRouter></QueryClientProvider>);
 }
 beforeEach(() => {
-  vi.clearAllMocks(); downloadSession.clear();
+  vi.clearAllMocks(); removeDownloadSelection([makeSet(1), makeSet(2)]);
   localPreferences.show_local_beatmap_presence = true;
   localPreferences.local_beatmap_presence_scope = "all";
   api.getLocalIndexStatus.mockResolvedValue({ phase: "ready", clients: {} });
@@ -33,7 +35,9 @@ beforeEach(() => {
   api.getOnlineBeatmapBackground.mockResolvedValue(null);
   api.collectOnlineBeatmapsets.mockResolvedValue({ items: [makeSet(1), makeSet(2), { ...makeSet(3), availability: { download_disabled: true } }], truncated: true });
   api.openExternal.mockResolvedValue(undefined);
-  api.onBeatmapDownloadProgress.mockResolvedValue(() => undefined);
+  api.onBeatmapDownloadJob.mockResolvedValue(() => undefined);
+  api.getBeatmapDownloadJobs.mockResolvedValue([]);
+  api.getBeatmapDownloadDefaultDirectory.mockResolvedValue("C:/Maps");
 });
 
 async function searchFor(text = "music") {
@@ -210,15 +214,32 @@ describe("search engine flow", () => {
   it("keeps download selections across searches and page remounts, with batch actions in More", async () => {
     const user = userEvent.setup(); const page = mount(); await searchFor();
     expect(screen.getByLabelText("更多结果操作").closest("details")).not.toHaveAttribute("open");
-    await user.click(screen.getByLabelText("更多结果操作")); await user.click(screen.getByRole("button", { name: "多选" }));
-    await user.click(screen.getByRole("checkbox", { name: "选择 Song 1" })); await user.click(screen.getByRole("button", { name: "加入下载清单" }));
-    expect(screen.getByRole("button", { name: "下载清单 · 1" })).toBeInTheDocument();
+    const card = screen.getByRole("button", { name: "查看 Song 1" }).closest('[role="listitem"]') as HTMLElement;
+    const select = within(card).getByRole("button", { name: "选中 Song 1" });
+    expect(within(card).getByRole("button", { name: "试听 Song 1" })).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "下载 Song 1" })).toBeInTheDocument();
+    await user.click(select);
+    expect(select).toHaveAttribute("aria-pressed", "true");
+    await user.click(select);
+    expect(select).toHaveAttribute("aria-pressed", "false");
+    await user.click(select);
+    expect(screen.getByRole("button", { name: "下载中心" })).toHaveTextContent("1");
     await user.click(screen.getByLabelText("更多结果操作")); await user.selectOptions(screen.getByRole("combobox", { name: "批量收集数量" }), "50");
     await user.click(screen.getByRole("button", { name: "加入前 50 首" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "下载清单 · 2" })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "下载中心" })).toHaveTextContent("2"));
     expect(api.collectOnlineBeatmapsets).toHaveBeenCalledWith(expect.objectContaining({ query: "music", cursor_string: null }), 50);
-    page.unmount(); mount(); await user.click(screen.getByRole("button", { name: "下载清单 · 2" }));
-    expect(within(screen.getByRole("dialog")).getByText("Song 1")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "下载选中" }));
+    const confirmation = within(await screen.findByRole("dialog", { name: "下载谱面" }));
+    expect(await confirmation.findByText("在线谱面清单 · 2 个谱面集")).toBeInTheDocument();
+    expect(api.submitBeatmapDownload).not.toHaveBeenCalled();
+    await user.click(confirmation.getByRole("button", { name: "取消" }));
+    expect(screen.getByRole("button", { name: "下载选中" })).toBeInTheDocument();
+    page.unmount(); mount(); await user.click(screen.getByRole("button", { name: "下载中心" }));
+    expect(within(screen.getByRole("dialog")).getByText(/Artist — Song 1/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "开始下载" }));
+    expect(await screen.findByRole("dialog", { name: "下载谱面" })).toBeInTheDocument();
+    expect(api.submitBeatmapDownload).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "取消" }));
   });
   it("keeps loaded results when the next page fails", async () => {
     api.searchOnlineBeatmapsets.mockImplementation(async (query) => {

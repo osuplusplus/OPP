@@ -1,11 +1,10 @@
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
 import { Copy, Download, Heart, Pencil, Star, ThumbsUp, Trash2 } from "lucide-react";
 import { AppDialog } from "../../shared/components/AppDialog";
 import { Button } from "../../shared/components/ui";
 import type { BeatmapHubPack, BeatmapHubPackPreview, OnlineBeatmapset } from "../../shared/types/osu";
-import { hubApi, hubPackKey, hubSearchKey, beatmapHubRecommendationsKey, useHubDownloadConfig, useHubMetadata } from "./api";
+import { hubApi, hubPackKey, hubSearchKey, beatmapHubRecommendationsKey, useHubMetadata } from "./api";
 import { HubCollage } from "./HubBrowser";
 import { HubComments } from "./HubComments";
 import { copyHubCode, hubError, type CommentDraft } from "./model";
@@ -19,16 +18,11 @@ export function BeatmapHubPackDialog({ preview, open, onClose, onCloseAutoFocus,
   draft: CommentDraft; onDraft: (draft: CommentDraft) => void;
 }) {
   const client = useQueryClient();
-  const navigate = useNavigate();
   const pack = preview.pack;
   const metadata = useHubMetadata(pack);
-  const config = useHubDownloadConfig(open);
-  const [downloadChoice, setDownloadChoice] = useState<boolean | null>(null);
   const [notice, setNotice] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const available = Boolean(config.data?.root);
   const hasMissing = preview.missing_ids.length > 0;
-  const download = available && (downloadChoice ?? true) && hasMissing;
   const resolved = metadata.data ?? [];
   const sets = new Map<number, OnlineBeatmapset>(resolved.map((set) => [set.id, set]));
   const unresolved = pack.beatmapset_ids.filter((id) => !sets.get(id)?.beatmaps?.length).length;
@@ -43,12 +37,12 @@ export function BeatmapHubPackDialog({ preview, open, onClose, onCloseAutoFocus,
     void client.invalidateQueries({ queryKey: beatmapHubRecommendationsKey });
   } });
   const busy = operation.isPending;
-  const retry = task?.phase === "error" && Boolean(task.imported);
   const footer = <div className="hub-import-footer">
     {task ? <div role={task.error ? "alert" : "status"} className={task.error ? "hub-error" : "hub-feedback"}><p>{task.message}</p>{task.error ? <p>{task.error}</p> : null}</div> : null}
-    <div className="hub-import-action"><div><label className="hub-checkbox"><input type="checkbox" checked={download} disabled={!available || !hasMissing || importBusy || Boolean(task?.imported)} onChange={(event) => setDownloadChoice(event.target.checked)} />同时下载缺失谱面</label>
-      {config.isPending ? <p className="hub-muted">正在检查下载配置…</p> : !available ? <p className="hub-muted">{config.error ? "下载配置读取失败，可仅导入。" : "配置 Stable 目录后可自动补齐。"}<button className="hub-text-button" onClick={() => { onClose(); navigate("/settings"); }}>前往设置</button>{config.error ? <button className="hub-text-button" onClick={() => void config.refetch()}>重试</button> : null}</p> : !hasMissing ? <p className="hub-muted">本地已包含全部谱面集，无需下载。</p> : <p className="hub-muted">沿用设置中的下载源、目录和视频选项。</p>}
-    </div><Button variant="primary" loading={Boolean(task && !["complete", "error"].includes(task.phase))} disabled={importBusy || !metadata.isSuccess || task?.phase === "complete" || (retry && !available)} onClick={() => void onImport(pack.id, pack.title, resolved, retry || download, config.data)}><Download size={16} />{task?.phase === "complete" ? "已导入收藏夹" : retry ? "重试补齐" : "导入收藏夹"}</Button></div>
+    <div className="hub-inline-actions">
+      {!task?.imported && <Button loading={task?.phase === "importing"} disabled={importBusy || !metadata.isSuccess} onClick={() => void onImport(pack.id, pack.title, resolved, false)}>仅导入收藏夹</Button>}
+      {hasMissing && <Button variant="primary" disabled={importBusy || !metadata.isSuccess} onClick={() => void onImport(pack.id, pack.title, resolved, true)}><Download size={16} />{task?.imported ? "补齐缺失谱面" : "导入并补齐"}</Button>}
+    </div>
   </div>;
   return <>
     <AppDialog open={open} onOpenChange={(value) => { if (!value && !busy) onClose(); }} onCloseAutoFocus={onCloseAutoFocus} overlayProps={{ className: "hub-overlay" }} title={pack.title} description={`${pack.owner.display_name} · ${pack.is_private ? "仅凭分享码访问" : "公开曲包"} · BPH-${pack.id}`} size="lg" contentClassName="hub-dialog hub-detail" bodyClassName="hub-detail-body" closeLabel="关闭曲包详情" closeDisabled={busy} footer={footer}>

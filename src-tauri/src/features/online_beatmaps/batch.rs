@@ -2,10 +2,10 @@
 use super::{
     download::{download_file_name, download_with_adapters, validate_osz},
     models::{
-        BeatmapDownloadFailure, BeatmapDownloadItem, BeatmapDownloadRequest, BeatmapDownloadResult,
-        DownloadProgressCounts,
+        BeatmapDownloadFailure, BeatmapDownloadItem, BeatmapDownloadProgress,
+        BeatmapDownloadRequest, BeatmapDownloadResult, DownloadProgressCounts,
     },
-    tools::{emit_progress, find_existing_beatmapset, progress_for_item},
+    tools::{find_existing_beatmapset, progress_for_item},
 };
 use crate::{
     error::{CommandError, CommandResult},
@@ -17,11 +17,10 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
-use tauri::AppHandle;
 use uuid::Uuid;
 
 // 同时最多 2 个下载，控制对镜像的并发压力；进度文案中的“最多同时 2 个”与此对应。
@@ -40,16 +39,22 @@ where
     stream::iter(jobs).buffer_unordered(DOWNLOAD_CONCURRENCY)
 }
 
+pub(super) struct BatchTelemetry<'a> {
+    pub progress: &'a (dyn Fn(BeatmapDownloadProgress) + Sync),
+    pub received: &'a AtomicU64,
+    pub on_cooldown: &'a (dyn Fn(&str) + Sync),
+}
+
 /// 执行整个批量下载：结果按完成顺序（而非提交顺序）回收。
 /// 因取消而失败的项目不计入失败也不计入成功，仅由最终 `cancelled` 标志表达。
 /// 失败项在短暂冷却后自动重试 `RETRY_ROUNDS` 轮，结果只保留最终失败。
 pub async fn run(
-    app: &AppHandle,
     state: &AppState,
     items: &[BeatmapDownloadItem],
     request: &BeatmapDownloadRequest,
     destination: &Path,
     cancel: &AtomicBool,
+    telemetry: &BatchTelemetry<'_>,
 ) -> BeatmapDownloadResult {
     let counts = Mutex::new(DownloadProgressCounts {
         total: items.len(),
@@ -77,22 +82,24 @@ pub async fn run(
             if pending.is_empty() || cancel.load(Ordering::Relaxed) {
                 break;
             }
-            if let Some(first) = pending.first().copied() {
-                emit_progress(
-                    app,
-                    progress_for_item(
-                        "downloading",
-                        counts.lock().expect("download progress lock").clone(),
-                        first,
-                        Some(format!(
-                            "{} 个曲包下载失败，{} 秒后自动重试（第 {round}/{RETRY_ROUNDS} 轮）",
-                            pending.len(),
-                            RETRY_COOLDOWN.as_secs()
-                        )),
-                    ),
-                );
+            let message = format!(
+                "{} 个曲包下载失败，{} 秒后自动重试（第 {round}/{RETRY_ROUNDS} 轮）",
+                pending.len(),
+                RETRY_COOLDOWN.as_secs()
+            );
+            (telemetry.progress)(progress_for_item(
+                "downloading",
+                counts.lock().expect("download progress lock").clone(),
+                pending[0],
+                Some(message.clone()),
+            ));
+            (telemetry.on_cooldown)(&message);
+            for _ in 0..RETRY_COOLDOWN.as_millis() / 50 {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            tokio::time::sleep(RETRY_COOLDOWN).await;
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
@@ -111,7 +118,8 @@ pub async fn run(
                         )
                     });
                     let outcome =
-                        download_one(app, state, item, request, destination, cancel, counts).await;
+                        download_one(state, item, request, destination, cancel, counts, telemetry)
+                            .await;
                     (item, finish_span(span, outcome))
                 }
             })
@@ -144,7 +152,11 @@ pub async fn run(
                 }
             };
             // 本轮内失败先计入 failed 展示；进入下一轮重试时随重试结果修正。
-            let round_failed = failed_items.len();
+            let round_failed = if round == RETRY_ROUNDS {
+                failed_items.len()
+            } else {
+                0
+            };
             let updated = DownloadProgressCounts {
                 total: result.total,
                 processed: result.completed + result.skipped + round_failed,
@@ -153,7 +165,7 @@ pub async fn run(
                 failed: round_failed,
             };
             *counts.lock().expect("download progress lock") = updated.clone();
-            emit_progress(app, progress_for_item(phase, updated, item, Some(message)));
+            (telemetry.progress)(progress_for_item(phase, updated, item, Some(message)));
         }
         last_failures = failed_items
             .iter()
@@ -175,6 +187,16 @@ pub async fn run(
     result
 }
 
+#[derive(Default)]
+struct WorkerBytes(u64);
+
+impl WorkerBytes {
+    fn record(&mut self, received: &AtomicU64, bytes: u64) {
+        received.fetch_add(bytes.saturating_sub(self.0), Ordering::Relaxed);
+        self.0 = bytes;
+    }
+}
+
 fn check_cancel(cancel: &AtomicBool) -> CommandResult<()> {
     if cancel.load(Ordering::Relaxed) {
         Err(CommandError::new("DOWNLOAD_CANCELLED", "下载已取消"))
@@ -185,13 +207,13 @@ fn check_cancel(cancel: &AtomicBool) -> CommandResult<()> {
 
 /// 下载单个谱面集：已存在且校验通过则跳过；已存在但过期时先备份旧包再原子替换。
 async fn download_one(
-    app: &AppHandle,
     state: &AppState,
     item: &BeatmapDownloadItem,
     request: &BeatmapDownloadRequest,
     destination: &Path,
     cancel: &AtomicBool,
     counts: &Mutex<DownloadProgressCounts>,
+    telemetry: &BatchTelemetry<'_>,
 ) -> CommandResult<(PathBuf, bool)> {
     check_cancel(cancel)?;
     // 未开启覆盖时先探测既有文件，命中且校验通过即可跳过下载。
@@ -215,6 +237,7 @@ async fn download_one(
     // 上报时间初值回拨 1 秒，保证首个进度回调不被节流拦截。
     let mut last_emit = started - Duration::from_secs(1);
     let mut last_bytes = 0;
+    let mut received = WorkerBytes::default();
     let mut speed = 0.0;
     let download = download_with_adapters(
         state,
@@ -223,6 +246,7 @@ async fn download_one(
         request.include_video,
         cancel,
         |bytes, total| {
+            received.record(telemetry.received, bytes);
             let now = Instant::now();
             // 进度事件节流：非完成点最多每 100ms 上报一次。
             if bytes != 0
@@ -254,7 +278,7 @@ async fn download_one(
             progress.downloaded_bytes = bytes;
             progress.total_bytes = total;
             progress.bytes_per_second = speed;
-            emit_progress(app, progress);
+            (telemetry.progress)(progress);
         },
     )
     .await?;
@@ -348,5 +372,24 @@ mod tests {
         gate.notify_one();
         assert_eq!(results.next().await, Some(0));
         assert_eq!(peak.load(Ordering::SeqCst), DOWNLOAD_CONCURRENCY);
+    }
+}
+
+#[cfg(test)]
+mod telemetry_tests {
+    use super::*;
+
+    #[test]
+    fn transfer_bytes_include_both_workers_and_restart_at_each_mirror() {
+        let received = AtomicU64::new(0);
+        let mut first = WorkerBytes::default();
+        let mut second = WorkerBytes::default();
+        first.record(&received, 100);
+        second.record(&received, 300);
+        first.record(&received, 150);
+        first.record(&received, 0);
+        first.record(&received, 50);
+        second.record(&received, 300);
+        assert_eq!(received.load(Ordering::Relaxed), 500);
     }
 }

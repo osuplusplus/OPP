@@ -50,8 +50,8 @@ const copies: Record<string, PageGuideCopy> = {
       { title: "搜索想找的内容", purpose: "输入曲名、艺术家、谱师或标签，按回车或点击搜索。输入建议仅供补全，不会自动打开谱面。", example: "输入 Camellia 后按回车；留空则浏览近期 Ranked。", target: '[data-page-guide-online-search="true"]' },
       { title: "按需展开筛选", purpose: "点击筛选按钮打开面板，调整模式、状态、星级及更多条件后应用。关闭时舍弃草稿；已生效的条件显示为可移除标签。", example: "选电子流派和 4–6 星后应用，再点击条件标签移除某项筛选。", target: '[data-page-guide-online-filter-trigger="true"]' },
       { title: "连续挑选谱面", purpose: "右侧结果独立滚动并继续加载。结果常驻显示难度图标，悬停可查看详细难度；点击更新舞台，随机一首会从当前已加载的筛选结果中选择。", example: "悬停检查各难度，或随机选择一首，再在舞台试听和打开完整详情。", target: '[data-page-guide-online-results="true"]' },
-      { title: "跨搜索累积清单", purpose: "多选谱面后加入下载清单，也可通过批量加入收集当前筛选与排序的前 50／100／250／500 首。重复谱面会去重。", example: "选几首加入清单，再换一个关键词继续挑选。", target: '[data-page-guide-online-results="true"]' },
-      { title: "打开清单开始下载", purpose: "顶栏下载清单显示数量与任务进度。点击检查条目后开始下载，关闭抽屉或切换页面不会中断下载。目录与下载源可在更多选项中调整。", example: "下载期间继续加入下一批；失败和取消后的未完成项仍保留在清单。", target: '[data-page-guide-online-download="true"]' },
+      { title: "跨搜索累积清单", purpose: "点击卡片上与试听、下载并排的选中按钮，再用上方的「下载选中」批量下载。更多菜单还可以按当前筛选批量加入。", example: "选几首加入清单，再换一个关键词继续挑选。", target: '[data-page-guide-online-results="true"]' },
+      { title: "打开清单开始下载", purpose: "窗口标题栏右侧的下载中心显示清单、任务进度和速率。开始下载时会先确认目录、镜像和导入选项。", example: "确认下一批后自动排队。失败或取消后可在下载中心重试。", target: '[data-page-guide-online-download="true"]' },
     ],
   },
   "/collections": {

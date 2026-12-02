@@ -82,7 +82,7 @@ describe("mania similarity workspace", () => {
     vi.spyOn(desktopApi, "recommendSimilarBeatmaps").mockResolvedValue(localRecommendation);
     const metadata = vi.spyOn(desktopApi, "getOnlineBeatmapset");
     const background = vi.spyOn(desktopApi, "getOnlineBeatmapBackground");
-    const download = vi.spyOn(desktopApi, "downloadOnlineBeatmapsets");
+    const download = vi.spyOn(desktopApi, "submitBeatmapDownload");
     renderPage();
     await user.click(await screen.findByRole("button", { name: /根据最近游玩推荐/ }));
     await screen.findByText("Local 1");

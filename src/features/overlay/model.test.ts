@@ -5,7 +5,6 @@ import {
   displayTitle,
   ircNotice,
   isMultiplayerState,
-  resolveDownloadProvider,
   starColor,
   statusMeta,
 } from "./model";
@@ -18,19 +17,6 @@ describe("isMultiplayerState", () => {
     expect(isMultiplayerState("SongSelect")).toBe(false);
     expect(isMultiplayerState(null)).toBe(false);
     expect(isMultiplayerState(undefined)).toBe(false);
-  });
-});
-
-describe("resolveDownloadProvider", () => {
-  it("keeps known providers and defaults to sayobot", () => {
-    expect(resolveDownloadProvider({ default_beatmap_download_provider: "catboy" } as never)).toBe(
-      "catboy",
-    );
-    expect(resolveDownloadProvider({ default_beatmap_download_provider: "hinai" } as never)).toBe(
-      "hinai",
-    );
-    expect(resolveDownloadProvider(null)).toBe("sayobot");
-    expect(resolveDownloadProvider(undefined)).toBe("sayobot");
   });
 });
 

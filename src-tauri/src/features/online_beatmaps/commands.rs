@@ -5,7 +5,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -227,7 +227,7 @@ pub async fn download_online_beatmapsets(
             .beatmap_download
             .lock()
             .map_err(|_| CommandError::new("STATE_ERROR", "下载队列状态锁已损坏"))?;
-        if runtime.is_some() {
+        if runtime.is_some() || state.download_queue.has_work() {
             return Err(CommandError::new(
                 "DOWNLOAD_ALREADY_RUNNING",
                 "已有一个批量下载任务正在运行",
@@ -257,7 +257,14 @@ pub async fn download_online_beatmapsets(
         },
     );
 
-    let result = super::batch::run(&app, &state, &items, &request, &destination, &cancel).await;
+    let progress = |event| emit_progress(&app, event);
+    let telemetry = super::batch::BatchTelemetry {
+        progress: &progress,
+        received: &AtomicU64::new(0),
+        on_cooldown: &|_| {},
+    };
+    let result =
+        super::batch::run(&state, &items, &request, &destination, &cancel, &telemetry).await;
     let completed = result.completed;
     let skipped = result.skipped;
     let cancelled = result.cancelled;

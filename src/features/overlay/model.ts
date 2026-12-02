@@ -1,24 +1,9 @@
-import type { AppSettings, BeatmapDownloadProvider } from "../../shared/types/osu";
-
 /** 覆盖层形态：hidden 完全隐藏（默认）| hud 常驻状态卡 | panel Direct 侧栏。 */
 export type OverlayMode = "hidden" | "hud" | "panel";
 
 /** tosu 菜单状态中与多人/大厅相关的取值（不区分大小写，容错匹配）。 */
 export function isMultiplayerState(state: string | null | undefined): boolean {
   return !!state && /multiplayer|lobby/i.test(state);
-}
-
-export function resolveDownloadProvider(
-  settings: AppSettings | null | undefined,
-): BeatmapDownloadProvider {
-  const provider = settings?.default_beatmap_download_provider;
-  return provider === "osudirect" ||
-    provider === "nekoha" ||
-    provider === "hinai" ||
-    provider === "catboy" ||
-    provider === "nerinyan"
-    ? provider
-    : "sayobot";
 }
 
 export function displayTitle(

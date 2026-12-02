@@ -3,7 +3,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { desktopApi } from "../../shared/lib/tauri";
 import type { CommandError } from "../../shared/types/osu";
 import { collectionSummariesKey, collectionsQueryKey } from "./api";
-import { updateCollectionTask } from "./taskStatus";
+import { notification } from "../../shared/components/notifications";
+import { getDownloadJobs, isDownloadDone } from "../beatmap-downloads/api";
 
 /** osu!stable 退出后自动补写回收藏夹（含启动自愈与游戏侧变更合并）。
  *
@@ -31,6 +32,12 @@ export function StableWriteBackWatcher() {
     };
     const reconcile = async () => {
       if (disposed || writing.current) return;
+      const jobs = getDownloadJobs();
+      if (jobs.some((job) => job.collection && !isDownloadDone(job) && job.phase !== "queued")) {
+        schedule(2_000);
+        return;
+      }
+      const hasDeferredDownload = jobs.some((job) => job.write_deferred);
       writing.current = true;
       try {
         // 复位上次任务遗留的取消标志，自动补写不受历史取消影响。
@@ -46,14 +53,9 @@ export function StableWriteBackWatcher() {
         }
         const written = await desktopApi.writeStableCollections();
         if (disposed) return;
-        updateCollectionTask({
-          phase: "completed",
-          message: status.game_changed
-            ? `已合并游戏侧收藏夹变更并写回 ${written.written_folders} 个收藏夹到 collection.db（重启 osu! 后在游戏内生效）。`
-            : `osu! 已退出，已自动写回 ${written.written_folders} 个收藏夹到 collection.db。`,
-          processed: 1,
-          total: 1,
-        });
+        if (!hasDeferredDownload) notification.success("收藏夹同步完成", status.game_changed
+          ? `已合并游戏侧收藏夹变更并写回 ${written.written_folders} 个收藏夹。`
+          : `osu! 已退出，已写回 ${written.written_folders} 个收藏夹。`);
         await Promise.all([
           client.invalidateQueries({ queryKey: collectionsQueryKey }),
           client.invalidateQueries({ queryKey: collectionSummariesKey }),
@@ -62,11 +64,7 @@ export function StableWriteBackWatcher() {
       } catch (caught) {
         // 游戏又开起来了（GAME_RUNNING）：等下一次退出再试，不打扰用户。
         if ((caught as CommandError)?.code === "GAME_RUNNING" || disposed) return;
-        updateCollectionTask({
-          phase: "failed",
-          message: "游戏退出后自动写回收藏夹失败，可到收藏夹页手动“补齐并写回 Stable”重试",
-          errors: [(caught as CommandError)?.message ?? String(caught)],
-        });
+        notification.error("游戏退出后写回收藏夹失败", (caught as CommandError)?.message ?? String(caught));
       } finally {
         writing.current = false;
       }

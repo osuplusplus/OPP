@@ -14,7 +14,11 @@ use crate::{
 
 /// 长任务在各阶段开始前轮询：已被取消则返回 `COLLECTION_TASK_CANCELLED`。
 pub(super) fn ensure_collection_task_active(state: &AppState) -> CommandResult<()> {
-    if state.collection_task_cancel.load(Ordering::Relaxed) {
+    check_collection_cancel(&state.collection_task_cancel)
+}
+
+pub(super) fn check_collection_cancel(cancel: &std::sync::atomic::AtomicBool) -> CommandResult<()> {
+    if cancel.load(Ordering::Relaxed) {
         Err(CommandError::new(
             "COLLECTION_TASK_CANCELLED",
             "收藏夹同步已取消",

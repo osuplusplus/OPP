@@ -17,7 +17,7 @@ use crate::{
         game_session::{GameMonitorRuntime, GameSessionRuntime},
         local_analysis::LocalAnalysisService,
         obs::ObsRuntime,
-        online_beatmaps::{OnlineArtworkCache, providers::ProviderRegistry},
+        online_beatmaps::{DownloadQueue, OnlineArtworkCache, providers::ProviderRegistry},
         overlay::irc::OverlayRuntime,
         similarity::SimilarityRuntime,
         skin_workshop::SkinWorkshopService,
@@ -61,6 +61,7 @@ pub struct AppState {
     pub oauth: Mutex<OAuthRuntime>,
     /// 进行中谱面下载的取消标记，任务侧持有 `Arc` 克隆；`None` 表示当前无下载任务。
     pub beatmap_download: Mutex<Option<Arc<AtomicBool>>>,
+    pub(crate) download_queue: DownloadQueue,
     /// 集合后台任务（谱面补齐下载等长任务）的取消标记。
     pub collection_task_cancel: AtomicBool,
     /// 令牌刷新互斥锁：并发触发刷新时只放行一个任务真正请求令牌端点。
@@ -122,6 +123,7 @@ impl AppState {
                 store,
                 oauth: Mutex::new(OAuthRuntime::default()),
                 beatmap_download: Mutex::new(None),
+                download_queue: DownloadQueue::default(),
                 collection_task_cancel: AtomicBool::new(false),
                 token_refresh: AsyncMutex::new(()),
                 game_session: GameSessionRuntime::default(),

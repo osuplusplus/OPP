@@ -6,22 +6,23 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { BeatmapHubPack } from "../../shared/types/osu";
 
 const api = vi.hoisted(() => Object.fromEntries([
-  "getBeatmapHubAuthStatus", "getAuthStatus", "listCollectionSummaries", "getBeatmapHubProfile", "previewBeatmapHubPack", "getOnlineBeatmapset", "getBeatmapHubRecommendations", "searchBeatmapHubPacks", "getBeatmapHubComments", "getSettings", "getLocalSources", "onBeatmapDownloadProgress", "createBeatmapHubProfile", "linkBeatmapHubDevice", "loginBeatmapHub", "logoutBeatmapHub", "createBeatmapHubDeviceLink", "revokeBeatmapHubDevice", "publishBeatmapHubPack", "updateBeatmapHubPack", "deleteBeatmapHubPack", "favoriteBeatmapHubPack", "likeBeatmapHubPack", "rateBeatmapHubPack", "createBeatmapHubComment", "updateBeatmapHubComment", "deleteBeatmapHubComment", "importCollectionArchive", "importBeatmapHubPack", "beginCollectionTask", "getCollectionDownloadItems", "downloadOnlineBeatmapsets", "installCollectionDownloads", "getOsuCollectorCollections", "getOsuCollectorCollection", "importOsuCollectorCollection", "onOsuCollectorImportProgress", "getRomaiPoolSummaries", "getTournamentPool", "syncTournamentPoolCollection",
+  "getBeatmapHubAuthStatus", "getAuthStatus", "listCollectionSummaries", "getBeatmapHubProfile", "previewBeatmapHubPack", "getOnlineBeatmapset", "getBeatmapHubRecommendations", "searchBeatmapHubPacks", "getBeatmapHubComments", "getSettings", "getLocalSources", "getBeatmapDownloadDefaultDirectory", "submitBeatmapDownload", "createBeatmapHubProfile", "linkBeatmapHubDevice", "loginBeatmapHub", "logoutBeatmapHub", "createBeatmapHubDeviceLink", "revokeBeatmapHubDevice", "publishBeatmapHubPack", "updateBeatmapHubPack", "deleteBeatmapHubPack", "favoriteBeatmapHubPack", "likeBeatmapHubPack", "rateBeatmapHubPack", "createBeatmapHubComment", "updateBeatmapHubComment", "deleteBeatmapHubComment", "importCollectionArchive", "importBeatmapHubPack", "getOsuCollectorCollections", "getOsuCollectorCollection", "importOsuCollectorCollection", "onOsuCollectorImportProgress", "getRomaiPoolSummaries", "getTournamentPool", "syncTournamentPoolCollection",
 ].map((name) => [name, vi.fn()])));
 vi.mock("../../shared/lib/tauri", () => ({ desktopApi: api, isTauri: () => true }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+import { DownloadDialogHost } from "../beatmap-downloads/DownloadDialog";
 import { BeatmapHubPage } from "./BeatmapHubPage";
 
 const pack: BeatmapHubPack = { id: "7K3N9A", title: "Tech Pack", description: "Practice", is_private: false, owner: { id: "user", display_name: "Player" }, beatmapset_ids: [123], manifest_hash: "hash", rating: { average: 4.5, count: 2 }, likes: { count: 2 }, comments: { count: 0 }, viewer: null, created_at: "2026-01-01", updated_at: "2026-01-02" };
 const preview = { pack, locally_available_ids: [], missing_ids: [123] };
 function renderPage(client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })) {
-  return { ...render(<QueryClientProvider client={client}><MemoryRouter><BeatmapHubPage /></MemoryRouter></QueryClientProvider>), client };
+  return { ...render(<QueryClientProvider client={client}><MemoryRouter><BeatmapHubPage /><DownloadDialogHost defaultClient="stable" /></MemoryRouter></QueryClientProvider>), client };
 }
 async function openPack() {
   await showCommunity();
   await userEvent.click(await screen.findByRole("button", { name: "查看曲包 Tech Pack" }));
   await screen.findByRole("heading", { name: "Tech Pack" });
-  await waitFor(() => expect(screen.getByRole("button", { name: "导入收藏夹" })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole("button", { name: "仅导入收藏夹" })).toBeEnabled());
 }
 /** 默认来源为 osu!Collector；社区曲包相关用例先切换到社区页签（来源分段控件）。 */
 async function showCommunity() {
@@ -45,11 +46,9 @@ describe("BeatmapHubPage", () => {
     api.getBeatmapHubComments.mockResolvedValue([]);
     api.getSettings.mockResolvedValue({ default_beatmap_download_provider: "sayobot", include_video_in_beatmap_downloads: false });
     api.getLocalSources.mockResolvedValue([]);
-    api.onBeatmapDownloadProgress.mockResolvedValue(() => undefined);
+    api.getBeatmapDownloadDefaultDirectory.mockResolvedValue("/downloads");
+    api.submitBeatmapDownload.mockResolvedValue({ id: 1, sequence: 1, phase: "queued" });
     api.importBeatmapHubPack.mockResolvedValue({ folder_id: "imported-folder", imported_sets: 1, imported_entries: 1, unresolved_sets: 0 });
-    api.beginCollectionTask.mockResolvedValue(undefined);
-    api.getCollectionDownloadItems.mockResolvedValue([{ beatmapset_id: 123, title: "Map", artist: "Artist" }]);
-    api.installCollectionDownloads.mockResolvedValue({ installed_sets: 1, resolved_entries: 1, unresolved_entries: 0 });
     api.publishBeatmapHubPack.mockResolvedValue({ id: "7K3N9A", included: 1, skipped: 0 });
     api.getOsuCollectorCollections.mockResolvedValue({ collections: [], next_cursor: null, has_more: false, total: null });
     api.onOsuCollectorImportProgress.mockResolvedValue(() => undefined);
@@ -96,11 +95,10 @@ describe("BeatmapHubPage", () => {
   });
   it("allows guests to preview and import without download configuration", async () => {
     renderPage(); await openPack();
-    expect(screen.getByRole("checkbox", { name: "同时下载缺失谱面" })).toBeDisabled();
-    await userEvent.click(screen.getByRole("button", { name: "导入收藏夹" }));
-    expect(await screen.findByRole("button", { name: "已导入收藏夹" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "仅导入收藏夹" }));
+    expect(await within(screen.getByRole("dialog", { name: "Tech Pack" })).findByText("已导入 1 个谱面集")).toBeInTheDocument();
     expect(api.importBeatmapHubPack).toHaveBeenCalledTimes(1);
-    expect(api.downloadOnlineBeatmapsets).not.toHaveBeenCalled();
+    expect(api.submitBeatmapDownload).not.toHaveBeenCalled();
   });
   it("keeps keyword search available when recommendations fail and restores discovery when cleared", async () => {
     api.getBeatmapHubRecommendations.mockRejectedValue(new Error("offline"));
@@ -132,33 +130,41 @@ describe("BeatmapHubPage", () => {
     renderPage();
     await showCommunity();
     await userEvent.click(await screen.findByRole("button", { name: "查看曲包 Tech Pack" }));
-    expect(await screen.findByRole("button", { name: "导入收藏夹" })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: "仅导入收藏夹" })).toBeDisabled();
     await act(async () => reject(new Error("metadata unavailable")));
-    await waitFor(() => expect(screen.getByRole("button", { name: "导入收藏夹" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "仅导入收藏夹" })).toBeEnabled());
     expect(screen.getByText(/将作为占位条目导入/)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "导入收藏夹" }));
+    await userEvent.click(screen.getByRole("button", { name: "仅导入收藏夹" }));
     await waitFor(() => expect(api.importBeatmapHubPack).toHaveBeenCalledWith("7K3N9A", []));
   });
   it("does not offer downloading when all sets are local", async () => {
     api.previewBeatmapHubPack.mockResolvedValue({ ...preview, locally_available_ids: [123], missing_ids: [] });
     api.getLocalSources.mockResolvedValue([{ client: "stable", valid: true, install_root: "C:\\osu" }]);
     renderPage(); await openPack();
-    expect(screen.getByRole("checkbox")).not.toBeChecked();
-    expect(screen.getByText("本地已包含全部谱面集，无需下载。")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "导入并补齐" })).not.toBeInTheDocument();
   });
-  it("retries downloading into the same collection after closing and reopening the detail", async () => {
-    api.getLocalSources.mockResolvedValue([{ client: "stable", valid: true, install_root: "C:\\osu" }]);
-    api.downloadOnlineBeatmapsets.mockRejectedValueOnce(new Error("download offline")).mockResolvedValue({ completed: 1, failed: 0, cancelled: false, completed_paths: ["map.osz"] });
+  it("keeps an imported collection after cancelling and reuses it on the next confirmation", async () => {
     renderPage(); await openPack();
-    await waitFor(() => expect(screen.getByRole("checkbox")).toBeChecked());
-    await userEvent.click(screen.getByRole("button", { name: "导入收藏夹" }));
-    await screen.findByRole("button", { name: "重试补齐" });
+    await userEvent.click(screen.getByRole("button", { name: "导入并补齐" }));
+    const dialog = await screen.findByRole("dialog", { name: "下载谱面" });
+    expect(within(dialog).getByRole("combobox", { name: "下载后" })).toBeDisabled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    expect(api.submitBeatmapDownload).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "关闭曲包详情" }));
     await userEvent.click(screen.getByRole("button", { name: "查看曲包 Tech Pack" }));
-    await userEvent.click(await screen.findByRole("button", { name: "重试补齐" }));
-    await screen.findByRole("button", { name: "已导入收藏夹" });
+    await userEvent.click(await screen.findByRole("button", { name: "补齐缺失谱面" }));
+    const retry = within(await screen.findByRole("dialog", { name: "下载谱面" }));
+    const limit = retry.getByRole("combobox", { name: "本次补齐数量" });
+    expect(limit).toHaveValue("");
+    expect(within(limit).getByRole("option", { name: "最多 1,000 个谱面集" })).toBeInTheDocument();
+    await userEvent.selectOptions(limit, "2000");
+    const confirm = retry.getByRole("button", { name: "确认下载" });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    await userEvent.click(confirm);
     expect(api.importBeatmapHubPack).toHaveBeenCalledTimes(1);
-    expect(api.installCollectionDownloads).toHaveBeenCalledWith(["imported-folder"], ["map.osz"]);
+    expect(api.submitBeatmapDownload).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      target: { kind: "collection", folder_ids: ["imported-folder"], write_back: false, limit: 2000 },
+    }));
   });
   it("keeps publishing successful if the clipboard fails", async () => {
     connect(); const user = userEvent.setup();
@@ -233,23 +239,6 @@ describe("BeatmapHubPage", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("Comment service unavailable");
     expect(screen.getByRole("textbox", { name: "写评论" })).toHaveValue("Keep this comment");
   });
-  it("reuses downloaded archives when installation fails", async () => {
-    let rejectInstall!: (error: Error) => void;
-    api.getLocalSources.mockResolvedValue([{ client: "stable", valid: true, install_root: "C:\\osu" }]);
-    api.downloadOnlineBeatmapsets.mockResolvedValue({ completed: 1, failed: 0, cancelled: false, completed_paths: ["map.osz"] });
-    api.installCollectionDownloads.mockImplementationOnce(() => new Promise((_, reject) => { rejectInstall = reject; })).mockResolvedValue({ installed_sets: 1, resolved_entries: 1, unresolved_entries: 0 });
-    api.getCollectionDownloadItems.mockResolvedValueOnce([{ beatmapset_id: 123, title: "Map", artist: "Artist" }]).mockResolvedValue([]);
-    renderPage(); await openPack();
-    await waitFor(() => expect(screen.getByRole("checkbox")).toBeChecked());
-    await userEvent.dblClick(screen.getByRole("button", { name: "导入收藏夹" }));
-    await waitFor(() => expect(api.installCollectionDownloads).toHaveBeenCalledTimes(1));
-    await act(async () => rejectInstall(new Error("file locked")));
-    await userEvent.click(await screen.findByRole("button", { name: "重试补齐" }));
-    await screen.findByRole("button", { name: "已导入收藏夹" });
-    expect(api.importBeatmapHubPack).toHaveBeenCalledTimes(1);
-    expect(api.downloadOnlineBeatmapsets).toHaveBeenCalledTimes(1);
-    expect(api.installCollectionDownloads).toHaveBeenCalledTimes(2);
-  });
   it("updates community data without resolving metadata again", async () => {
     connect(); api.likeBeatmapHubPack.mockResolvedValue(undefined);
     renderPage(); await openPack();
@@ -292,10 +281,10 @@ describe("BeatmapHubPage", () => {
     expect(await screen.findByRole("heading", { name: "jump" })).toBeInTheDocument();
     expect(screen.getByText("osu!Collector · Lesulite")).toBeInTheDocument();
     expect(screen.getByText("待下载")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "导入收藏夹" }));
-    expect(await screen.findByRole("button", { name: "已导入收藏夹" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "仅导入收藏夹" }));
+    expect(await within(screen.getByRole("dialog", { name: "jump" })).findByText("已导入 3 个谱面集")).toBeInTheDocument();
     expect(api.importOsuCollectorCollection).toHaveBeenCalledWith(24451);
-    expect(api.downloadOnlineBeatmapsets).not.toHaveBeenCalled();
+    expect(api.submitBeatmapDownload).not.toHaveBeenCalled();
   });
   it("searches and sorts osu!Collector collections through the unified search bar", async () => {
     api.getOsuCollectorCollections.mockResolvedValue({ collections: [], next_cursor: null, has_more: false, total: 0 });

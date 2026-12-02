@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type UIEvent } from "react";
 import { desktopApi } from "../../shared/lib/tauri";
 import { errorMessage } from "../../shared/lib/format";
 import type {
-  AppSettings,
   LocalBeatmapPresence,
   OnlineBeatmap,
   OnlineBeatmapset,
@@ -10,8 +9,9 @@ import type {
   Ruleset,
 } from "../../shared/types/osu";
 import { createDefaultSearchQuery } from "../online-beatmaps/filters";
-import { compactCount, isMultiplayerState, resolveDownloadProvider, starColor, statusMeta } from "./model";
-import { useBeatmapDownloadProgress, useTosuSnapshot } from "./liveEvents";
+import { compactCount, isMultiplayerState, starColor, statusMeta } from "./model";
+import { requestBeatmapDownload } from "../beatmap-downloads/api";
+import { useTosuSnapshot } from "./liveEvents";
 
 const SEARCH_DEBOUNCE_MS = 400;
 const PRESENCE_CHUNK = 1000;
@@ -81,12 +81,10 @@ function difficultyChips(maps: OnlineBeatmap[] | undefined): OnlineBeatmap[] {
 function BeatmapCard({
   set,
   presence,
-  busy,
   onDownload,
 }: {
   set: OnlineBeatmapset;
   presence: SetPresence;
-  busy: boolean;
   onDownload: () => void;
 }) {
   const cover = coverUrl(set);
@@ -116,11 +114,11 @@ function BeatmapCard({
         <button
           type="button"
           className="bm-download"
-          disabled={busy || set.availability?.download_disabled}
-          title={set.availability?.download_disabled ? "该谱面禁止下载" : "下载并导入"}
+          disabled={set.availability?.download_disabled}
+          title={set.availability?.download_disabled ? "该谱面禁止下载" : "下载谱面"}
           onClick={onDownload}
         >
-          {busy ? "…" : "↓"}
+          ↓
         </button>
         <div className="bm-title-wrap">
           <div className="bm-title" title={title}>
@@ -180,10 +178,8 @@ function MpStateLine({ mpActivity }: { mpActivity: OverlayMpActivity }) {
 }
 
 export function DirectPanel({
-  settings,
   mpActivity,
 }: {
-  settings: AppSettings | null;
   mpActivity: OverlayMpActivity;
 }) {
   const [text, setText] = useState("");
@@ -198,7 +194,6 @@ export function DirectPanel({
   const searchSeq = useRef(0);
   // 已查询过本地 presence 的 beatmap id:load-more 只补查新增 id,不再全量重查。
   const queriedIds = useRef<Set<number>>(new Set());
-  const download = useBeatmapDownloadProgress();
 
   const searchPage = async (pageCursor: string | null, replace: boolean) => {
     const seq = searchSeq.current + 1;
@@ -260,28 +255,13 @@ export function DirectPanel({
     };
   }, [items]);
 
-  const downloadSet = async (set: OnlineBeatmapset) => {
-    setError(null);
-    try {
-      const destination = settings?.beatmap_download_directory?.trim() ?? "";
-      if (!destination) {
-        setError("尚未配置谱面下载目录，请先在 OPP 主窗口设置中选择。");
-        return;
-      }
-      await desktopApi.downloadOnlineBeatmapsets({
-        destination,
-        provider: resolveDownloadProvider(settings),
-        overwrite: false,
-        include_video: settings?.include_video_in_beatmap_downloads ?? true,
-        open_after_download: true,
-        items: [{ beatmapset_id: set.id, artist: set.artist, title: set.title }],
-      });
-    } catch (caught) {
-      setError(errorMessage(caught));
-    }
-  };
+  const downloadSet = (set: OnlineBeatmapset) =>
+    requestBeatmapDownload({
+      title: `Direct · ${set.title}`,
+      items: [{ beatmapset_id: set.id, artist: set.artist, title: set.title }],
+      defaultClient: "stable",
+    });
 
-  const downloadingId = download?.current_beatmapset_id ?? null;
   const visibleItems = items.slice(0, limit);
   const expandOnScroll = (event: UIEvent<HTMLDivElement>) => {
     const node = event.currentTarget;
@@ -329,7 +309,6 @@ export function DirectPanel({
             key={set.id}
             set={set}
             presence={summarizeSetPresence(set, presence)}
-            busy={downloadingId === set.id}
             onDownload={() => void downloadSet(set)}
           />
         ))}
@@ -340,12 +319,6 @@ export function DirectPanel({
         ) : null}
       </div>
       <footer className="panel-foot">
-        {download ? (
-          <div className="panel-download-line" title={download.current_title ?? undefined}>
-            下载 {download.processed}/{download.total}
-            {download.current_title ? ` · ${download.current_title}` : ""}
-          </div>
-        ) : null}
         <MpStateLine mpActivity={mpActivity} />
       </footer>
     </>

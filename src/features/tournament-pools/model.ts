@@ -1,5 +1,5 @@
 import type { CollectionEntry, CollectionPoolSnapshot, TournamentPool, TournamentPoolRef } from "../../shared/types/osu";
-import type { BeatmapDownloadSelection } from "../online-beatmaps/api";
+import type { BeatmapDownloadSelection } from "../beatmap-downloads/api";
 
 const stages: Record<string, string> = {
   qualification: "资格赛", ro16: "十六强", quarterfinals: "四分之一决赛",

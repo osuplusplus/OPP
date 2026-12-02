@@ -252,10 +252,7 @@ html:has(.collection-explorer), body:has(.collection-explorer) { min-width: 0; }
 .collection-pool-info { padding: 10px 14px; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
 .collection-pool-info > .collection-pool-actions { margin: 0; }
 .collection-pool-info .collection-pool-actions > small { margin: 0 8px 0 0; }
-.collection-pool-info > p, .collection-pool-info > .collection-download-result, .collection-pool-info > .collection-pool-settings[open] { flex-basis: 100%; }
-.collection-download-status { flex: 0 0 100%; min-width: 0; min-height: 18px; margin: 0 !important; overflow: hidden; line-height: 18px !important; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.collection-pool-settings summary, .collection-download-result summary { cursor: pointer; margin: 0; }
+.collection-pool-info > p, .collection-pool-info > .collection-pool-settings[open] { flex-basis: 100%; }
+.collection-pool-settings summary { cursor: pointer; margin: 0; }
 .collection-pool-settings[open] { padding-top: 8px; border-top: 1px solid var(--collection-line); }
-.collection-download-result[open] { padding-top: 8px; }
-.collection-download-result > p { overflow-wrap: anywhere; }
 @container (max-width: 740px) { .collection-map-actions { padding-left: 75px; } .collection-slot strong { font-size: 19px; } }

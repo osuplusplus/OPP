@@ -6,7 +6,9 @@ mod commands;
 mod download;
 mod models;
 pub(crate) mod providers;
+mod queue;
 mod tools;
+pub use queue::*;
 
 // 背景图缓存实例由 `AppState` 持有，这里仅向 crate 内导出类型。
 pub(crate) use artwork_cache::OnlineArtworkCache;

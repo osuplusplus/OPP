@@ -2,10 +2,10 @@ import { useReplayRenderEvents } from "../features/local-media/renderEvents";
 import { visiblePoll } from "../shared/lib/visiblePoll";
 import { RouteContent } from "./RouteContent";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { AlertTriangle, ArrowUp, CheckCircle2, ChevronDown, ChevronUp, FolderOpen, Loader2, Play, Settings2, X } from "lucide-react";
+import { ArrowUp, Play, Settings2 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
-import type { AppSettings, BeatmapDownloadProgress, CollectionTaskProgress, CommandError, NewReplaysDetected, Ruleset } from "../shared/types/osu";
+import type { AppSettings, CommandError, NewReplaysDetected, Ruleset } from "../shared/types/osu";
 import { authQueryKey } from "../features/auth/api";
 import { useOwnProfile } from "../features/profile/api";
 import { useMode } from "./ModeContext";
@@ -16,10 +16,8 @@ import { compactNumber, dateTime, percent } from "../shared/lib/format";
 import { Badge, Button, DataLine } from "../shared/components/ui";
 import { NotificationCard } from "../shared/components/notifications";
 import { AppDialog } from "../shared/components/AppDialog";
-import { displayFileName } from "../shared/lib/displayText";
 import { CollectionAddDialog } from "../features/collections/CollectionAddDialog";
 import { StableWriteBackWatcher } from "../features/collections/StableWriteBackWatcher";
-import { requestCollectionTaskCancellation, subscribeCollectionTask, updateCollectionTask, type CollectionTaskStatus } from "../features/collections/taskStatus";
 import { settingsQueryKey, useSettings } from "../features/settings/api";
 const OnboardingTour = lazy(() => import("../features/onboarding/OnboardingTour").then((module) => ({ default: module.OnboardingTour })));
 import {
@@ -33,232 +31,8 @@ import {
 } from "../features/onboarding/pageTourContent";
 import { START_ONBOARDING_EVENT, START_PAGE_ONBOARDING_EVENT } from "../shared/lib/onboardingEvents";
 import { UpdateCenter } from "../features/updates/UpdateCenter";
-import { createDownloadProgressDisplay } from "../features/online-beatmaps/downloadProgressDisplay";
 
 const validRulesets: Ruleset[] = ["osu", "taiko", "fruits", "mania"];
-
-function formatTransfer(value: number) {
-  if (!Number.isFinite(value) || value <= 0) return "计算中";
-  const units = ["B/s", "KB/s", "MB/s", "GB/s"];
-  let size = value; let index = 0;
-  while (size >= 1024 && index < units.length - 1) { size /= 1024; index += 1; }
-  return `${size.toFixed(size >= 10 ? 0 : 1)} ${units[index]}`;
-}
-
-function downloadProgressPercent(progress: BeatmapDownloadProgress) {
-  if (!progress.total) return 0;
-  const currentFileProgress = progress.total_bytes
-    ? Math.min(1, (progress.downloaded_bytes ?? 0) / progress.total_bytes)
-    : 0;
-  return Math.min(100, ((progress.processed + currentFileProgress) / progress.total) * 100);
-}
-
-function formatDownloadedBytes(progress: BeatmapDownloadProgress) {
-  const downloaded = progress.downloaded_bytes ?? 0;
-  if (!downloaded) return progress.message ?? "等待连接";
-  const current = `${(downloaded / 1024 / 1024).toFixed(1)} MB`;
-  return progress.total_bytes
-    ? `${current} / ${(progress.total_bytes / 1024 / 1024).toFixed(1)} MB`
-    : current;
-}
-
-function DownloadToast() {
-  const [progress, setProgress] = useState<BeatmapDownloadProgress | null>(null);
-  const [visibleProgress, setVisibleProgress] = useState<BeatmapDownloadProgress | null>(null);
-  const [displaySpeed, setDisplaySpeed] = useState<number | null>(null);
-  const [displayPercent, setDisplayPercent] = useState(0);
-  const [cancelling, setCancelling] = useState(false);
-  const [progressDisplay] = useState(createDownloadProgressDisplay);
-  useEffect(() => {
-    let disposed = false;
-    let dispose: (() => void) | undefined;
-    let timer: number | undefined;
-    void desktopApi.onBeatmapDownloadProgress((next) => {
-      if (disposed) return;
-      window.clearTimeout(timer);
-      setProgress(next);
-      setVisibleProgress(progressDisplay.update(next));
-      if (next.phase === "started") {
-        setDisplaySpeed(null);
-        setDisplayPercent(0);
-        setCancelling(false);
-      } else if (next.phase === "finished") {
-        setDisplayPercent(100);
-      } else if (next.phase !== "cancelled") {
-        setDisplayPercent((previous) => Math.max(previous, downloadProgressPercent(next)));
-      }
-      if (next.phase === "downloading" && Number.isFinite(next.bytes_per_second) && (next.bytes_per_second ?? 0) > 0) {
-        setDisplaySpeed((previous) => previous === null
-          ? next.bytes_per_second ?? null
-          : previous * 0.72 + (next.bytes_per_second ?? 0) * 0.28);
-      }
-      if (next.phase === "finished" || next.phase === "cancelled") timer = window.setTimeout(() => {
-        setCancelling(false);
-        setProgress(null);
-        setVisibleProgress(null);
-        progressDisplay.reset();
-        setDisplaySpeed(null);
-        setDisplayPercent(0);
-      }, 5_000);
-    }).then((unlisten) => { if (disposed) unlisten(); else dispose = unlisten; });
-    return () => { disposed = true; window.clearTimeout(timer); dispose?.(); };
-  }, [progressDisplay]);
-  if (!progress || !visibleProgress) return null;
-  const completed = visibleProgress.phase === "finished" || visibleProgress.phase === "cancelled";
-  const percent = visibleProgress.phase === "finished"
-    ? 100
-    : Math.max(displayPercent, downloadProgressPercent(visibleProgress));
-  if (visibleProgress.phase === "cancelled") return (
-    <NotificationCard className="fixed bottom-6 right-6 z-[180]" description={visibleProgress.message ?? "未完成的谱面不会继续下载。"} descriptionClassName="h-5 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap" title="下载已取消" tone="warning" />
-  );
-  const cancelDownload = async () => {
-    setCancelling(true);
-    try {
-      await desktopApi.cancelOnlineBeatmapDownload();
-    } catch {
-      setCancelling(false);
-    }
-  };
-  if (!completed) return (
-    <NotificationCard className="fixed bottom-6 right-6 z-[180]" description={visibleProgress.current_title ?? visibleProgress.message ?? "准备下载"} descriptionClassName="h-5 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap" icon={<Loader2 className="size-5 animate-spin" />} title={cancelling ? "正在取消下载" : "正在下载谱面"} tone="info">
-      <div className="flex items-center justify-between gap-3 text-xs"><span className="text-slate-500">下载进度</span><span className="w-12 shrink-0 text-right font-mono tabular-nums text-cyan-200">{visibleProgress.processed}/{visibleProgress.total}</span></div>
-      <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/[0.08]"><div className="h-full rounded-full bg-[var(--theme-primary)] transition-[width]" style={{ width: `${percent}%` }} /></div>
-      <div className="mt-2 flex items-center justify-between gap-3 text-xs">
-        <span className="min-w-0 flex-1 truncate text-slate-500">{formatDownloadedBytes(visibleProgress)}</span>
-        <strong className="w-20 shrink-0 text-right font-mono tabular-nums text-emerald-200">{formatTransfer(displaySpeed ?? visibleProgress.bytes_per_second ?? 0)}</strong>
-        <Button disabled={cancelling} onClick={() => void cancelDownload()} size="sm" variant="ghost"><X className="size-3.5" />{cancelling ? "取消中" : "取消下载"}</Button>
-      </div>
-    </NotificationCard>
-  );
-  if (visibleProgress.completed_paths?.length) return null;
-  return <NotificationCard className="fixed bottom-6 right-6 z-[180]" description={visibleProgress.current_title ?? visibleProgress.message ?? "下载任务已结束"} descriptionClassName="h-5 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap" title="下载完成" tone="success"><div className="flex justify-between gap-3 text-xs"><span className="truncate text-slate-500">{formatDownloadedBytes(visibleProgress)}</span><strong className="w-12 shrink-0 text-right font-mono tabular-nums text-emerald-200">{visibleProgress.processed}/{visibleProgress.total}</strong></div></NotificationCard>;
-}
-
-function CollectionTaskToast() {
-  const [status, setStatus] = useState<CollectionTaskStatus | null>(null);
-  const [collapsed, setCollapsed] = useState(false);
-  const active = useRef(false);
-  const [cancelling, setCancelling] = useState(false);
-  // 并行下载（最多同时 2 个）会交替上报各自的曲名，直接展示会来回闪烁；
-  // 与 DownloadToast 同款的状态适配器把“当前曲名”固定到一个进行中的条目上。
-  const [progressDisplay] = useState(createDownloadProgressDisplay);
-
-  useEffect(() => subscribeCollectionTask((next) => {
-    active.current = !["completed", "failed", "cancelled"].includes(next.phase);
-    if (next.phase !== "cancelled") setCancelling(false);
-    setStatus(next);
-  }), []);
-
-  useEffect(() => {
-    let disposed = false;
-    let disposeCollection: (() => void) | undefined;
-    let disposeDownload: (() => void) | undefined;
-    void desktopApi.onCollectionTaskProgress((progress: CollectionTaskProgress) => {
-      if (disposed || !active.current) return;
-      updateCollectionTask({
-        phase: progress.phase,
-        message: progress.message,
-        processed: progress.processed,
-        total: progress.total,
-      });
-    }).then((unlisten) => { if (disposed) unlisten(); else disposeCollection = unlisten; });
-    void desktopApi.onBeatmapDownloadProgress((progress) => {
-      if (disposed || !active.current) return;
-      if (progress.phase === "cancelled") {
-        updateCollectionTask({ phase: "cancelled", message: "缺失曲包下载已取消" });
-        return;
-      }
-      const visible = progressDisplay.update(progress);
-      updateCollectionTask({
-        phase: "downloading",
-        message: visible?.current_title ?? progress.message ?? "正在下载缺失曲包",
-        processed: progress.processed,
-        total: progress.total,
-      });
-    }).then((unlisten) => { if (disposed) unlisten(); else disposeDownload = unlisten; });
-    return () => { disposed = true; disposeCollection?.(); disposeDownload?.(); };
-  }, [progressDisplay]);
-
-  if (!status) return null;
-  const terminal = ["completed", "failed", "cancelled"].includes(status.phase);
-  const percent = status.total ? Math.min(100, (status.processed / status.total) * 100) : 0;
-  const labels: Record<CollectionTaskStatus["phase"], string> = {
-    checking: "解析缺失谱面",
-    downloading: "下载曲包",
-    installing: "解压曲包进 Songs",
-    writing: "写回游戏收藏夹",
-    completed: "收藏夹同步完成",
-    failed: "收藏夹同步失败",
-    cancelled: "收藏夹同步已取消",
-  };
-
-  const cancelTask = async () => {
-    setCancelling(true);
-    requestCollectionTaskCancellation();
-    try {
-      await desktopApi.cancelCollectionTask();
-    } catch {
-      await desktopApi.cancelOnlineBeatmapDownload().catch(() => undefined);
-    }
-  };
-
-  if (collapsed) return <button className="fixed right-6 top-[calc(var(--titlebar-height)+16px)] z-[210] flex items-center gap-2 rounded-xl border border-cyan-300/20 bg-[#0b101b]/95 px-4 py-3 text-sm text-cyan-100 shadow-2xl backdrop-blur" onClick={() => setCollapsed(false)} type="button">{terminal ? status.phase === "completed" ? <CheckCircle2 className="size-4 text-emerald-300" /> : <AlertTriangle className="size-4 text-amber-300" /> : <Loader2 className="size-4 animate-spin" />}<span>{labels[status.phase]}</span><ChevronDown className="size-4 text-slate-500" /></button>;
-
-  return (
-    <NotificationCard
-      className="fixed right-6 top-[calc(var(--titlebar-height)+16px)] z-[210]"
-      description="后台执行中，可以自由切换到其他页面"
-      headerActions={<button aria-label="最小化同步进度" className="grid size-7 place-items-center rounded-md text-slate-500 hover:bg-[var(--surface-interactive-hover)] hover:text-white" onClick={() => setCollapsed(true)} type="button"><ChevronUp className="size-4" /></button>}
-      icon={terminal ? status.phase === "completed" ? <CheckCircle2 className="size-5" /> : <AlertTriangle className="size-5" /> : <Loader2 className="size-5 animate-spin" />}
-      onClose={terminal ? () => setStatus(null) : undefined}
-      title={labels[status.phase]}
-      tone={status.phase === "failed" ? "error" : status.phase === "cancelled" ? "warning" : status.phase === "completed" ? "success" : "info"}
-    >
-      <div className="space-y-3">
-        <p className="text-sm leading-5 text-slate-300">{status.message}</p>
-        {status.total ? <><div className="h-2 overflow-hidden rounded-full bg-white/[0.08]"><div className={`h-full rounded-full transition-[width] ${status.phase === "failed" ? "bg-rose-400" : "bg-[var(--theme-primary)]"}`} style={{ width: `${percent}%` }} /></div><div className="flex justify-between font-mono text-xs text-slate-500"><span>{status.processed}/{status.total}</span><span>{percent.toFixed(0)}%</span></div></> : null}
-        {status.errors.length ? <div className="max-h-36 overflow-y-auto rounded-xl border border-rose-300/15 bg-rose-300/[0.05] p-3"><p className="mb-2 text-xs font-semibold text-rose-200">错误信息</p>{status.errors.map((error, index) => <p className="mt-1 text-xs leading-5 text-rose-100/80" key={`${error}-${index}`}>{error}</p>)}</div> : null}
-        {!terminal ? <Button disabled={cancelling} onClick={() => void cancelTask()} size="sm" variant="ghost"><X className="size-3.5" />{cancelling ? "正在取消…" : "取消任务"}</Button> : null}
-      </div>
-    </NotificationCard>
-  );
-}
-
-function DownloadCompletedPlaylist() {
-  const [files, setFiles] = useState<string[]>([]);
-  const [destination, setDestination] = useState<string | null>(null);
-
-  useEffect(() => {
-    let disposed = false;
-    let dispose: (() => void) | undefined;
-    let timer: number | undefined;
-    void desktopApi.onBeatmapDownloadProgress((next) => {
-      if (disposed) return;
-      if (next.phase !== "finished" || !next.completed_paths?.length) return;
-      window.clearTimeout(timer);
-      setFiles(next.completed_paths);
-      setDestination(next.destination ?? null);
-      timer = window.setTimeout(() => {
-        setFiles([]);
-        setDestination(null);
-      }, 10_000);
-    }).then((unlisten) => { if (disposed) unlisten(); else dispose = unlisten; });
-    return () => { disposed = true; window.clearTimeout(timer); dispose?.(); };
-  }, []);
-
-  if (!files.length) return null;
-  return (
-    <NotificationCard className="fixed bottom-6 right-6 z-[181]" description={`已保存 ${files.length} 个谱面文件，点击文件即可打开。`} onClose={() => { setFiles([]); setDestination(null); }} title="下载完成" tone="success">
-      <div className="max-h-44 space-y-1 overflow-y-auto">
-        {files.map((file) => <button className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-xs text-slate-300 hover:bg-white/[0.06]" key={file} onClick={() => void desktopApi.openDownloadedPath(file)} title={displayFileName(file)} type="button">
-          <Play className="size-3.5 shrink-0 text-[var(--theme-primary)]" />
-          <span className="truncate">{displayFileName(file)}</span>
-        </button>)}
-      </div>
-      {destination ? <Button className="mt-2" onClick={() => void desktopApi.openDownloadedPath(destination)} size="sm" variant="ghost"><FolderOpen className="size-4" />打开下载位置</Button> : null}
-    </NotificationCard>
-  );
-}
 
 export function GameCompletionOverlay({ session, discovery, settings, onClose, onNavigate }: { session: GameSessionSummary | null; discovery: NewReplaysDetected | null; settings: AppSettings | undefined; onClose: () => void; onNavigate: (path: string) => void }) {
   const [selected, setSelected] = useState<string[]>(() => settings?.auto_export_new_replays_with_danser
@@ -511,10 +285,7 @@ export function AppShell() {
         />
       ) : null}
       </Suspense>
-      {location.pathname !== "/online/beatmaps" ? <DownloadToast /> : null}
-      <CollectionTaskToast />
       <StableWriteBackWatcher />
-      <DownloadCompletedPlaylist />
       <CollectionAddDialog defaultCreator={profileQuery.data?.data.username ?? ""} />
       <UpdateCenter
         autoCheckReady={Boolean(settingsQuery.data) && overallOnboardingReady && !onboardingOpen && !pageGuide}

@@ -1,4 +1,4 @@
-import type { BeatmapCalculationRequest, BeatmapCalculationResult, BeatmapDownloadProgress, BeatmapDownloadRequest, BeatmapDownloadResult, BeatmapOpenResult, BeatmapSourceStatus, CollectedBeatmapsets, OnlineBeatmapSearchQuery, OnlineBeatmapSearchResponse, OnlineBeatmapset, OsuClient } from "../../types/osu";
+import type { BeatmapCalculationRequest, BeatmapCalculationResult, BeatmapDownloadJob, BeatmapDownloadJobRequest, BeatmapDownloadProgress, BeatmapOpenResult, BeatmapSourceStatus, CollectedBeatmapsets, OnlineBeatmapSearchQuery, OnlineBeatmapSearchResponse, OnlineBeatmapset, OsuClient } from "../../types/osu";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { call, isTauri } from "./invoke";
 
@@ -28,11 +28,17 @@ export const onlineBeatmapsApi = {
   calculateBeatmapPp: (request: BeatmapCalculationRequest) =>
     call<BeatmapCalculationResult>("calculate_beatmap_pp", { request }),
 
-  downloadOnlineBeatmapsets: (request: BeatmapDownloadRequest) =>
-    call<BeatmapDownloadResult>("download_online_beatmapsets", { request }),
+  submitBeatmapDownload: (request: BeatmapDownloadJobRequest) =>
+    call<BeatmapDownloadJob>("submit_beatmap_download", { request }),
 
-  cancelOnlineBeatmapDownload: () =>
-    call<void>("cancel_online_beatmap_download"),
+  getBeatmapDownloadJobs: () => call<BeatmapDownloadJob[]>("beatmap_download_jobs"),
+  getBeatmapDownloadDefaultDirectory: () => call<string | null>("beatmap_download_default_directory"),
+  cancelBeatmapDownloadJob: (id: number) => call<void>("cancel_beatmap_download_job", { id }),
+  prepareBeatmapDownloadRetry: (id: number) => call<BeatmapDownloadJobRequest>("prepare_beatmap_download_retry", { id }),
+  onBeatmapDownloadJob: async (handler: (job: BeatmapDownloadJob) => void): Promise<UnlistenFn> => {
+    if (!isTauri()) return () => undefined;
+    return listen<BeatmapDownloadJob>("beatmap-download-job", (event) => handler(event.payload));
+  },
 
   openDownloadedPath: (path: string) => call<void>("open_downloaded_path", { path }),
 

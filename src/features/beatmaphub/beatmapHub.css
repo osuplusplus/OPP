@@ -83,8 +83,6 @@
 .hub-import-footer { width: 100%; }
 .hub-import-footer > .hub-error, .hub-import-footer > .hub-feedback { margin: 0 0 12px; }
 .hub-import-action { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
-.hub-checkbox { display: flex; gap: 8px; align-items: center; font-size: 13px; }
-.hub-import-action .hub-muted { font-size: 11px; margin-top: 5px; }
 .hub-text-button { margin-left: 8px; color: var(--theme-primary-light); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
 .hub-task-list { display: grid; gap: 10px; margin-top: 28px; }
 .hub-task { display: flex; justify-content: space-between; gap: 16px; padding: 14px 18px; text-align: left; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface-panel); font-size: 12px; cursor: pointer; }

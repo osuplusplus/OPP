@@ -4,7 +4,7 @@ import type {
   BeatmapDownloadProgress,
   TosuLiveSnapshot,
 } from "../../shared/types/osu";
-import { createDownloadProgressDisplay } from "../online-beatmaps/downloadProgressDisplay";
+import { createDownloadProgressDisplay } from "./downloadProgressDisplay";
 
 /**
  * tosu 实时快照订阅:事件频率与游戏帧率同级,只应在真正渲染

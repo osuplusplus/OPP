@@ -6,11 +6,11 @@ import { desktopApi } from "../../shared/lib/tauri";
 import type { CollectionEntry, CollectionFolderSummary, CollectionPoolSnapshot } from "../../shared/types/osu";
 import { CollectionPoolActions } from "./CollectionPoolActions";
 
-const downloads = vi.hoisted(() => ({
-  state: { busy: false, progress: null, result: null, error: null }, start: vi.fn().mockResolvedValue(undefined),
-  cancel: vi.fn(), destination: "", saveDestination: vi.fn(), defaultProvider: "nerinyan",
+const request = vi.hoisted(() => vi.fn().mockResolvedValue(null));
+vi.mock("../beatmap-downloads/api", async (original) => ({
+  ...await original<typeof import("../beatmap-downloads/api")>(),
+  requestBeatmapDownload: request,
 }));
-vi.mock("../online-beatmaps/api", () => ({ useBeatmapDownloads: () => downloads }));
 vi.mock("../../shared/lib/tauri", async (original) => {
   const real = await original<typeof import("../../shared/lib/tauri")>();
   return { ...real, desktopApi: { ...real.desktopApi, queryCollectionEntries: vi.fn(), syncTournamentPoolCollection: vi.fn(), writeStableCollections: vi.fn() } };
@@ -19,7 +19,7 @@ const folder: CollectionFolderSummary = { id: "pool", name: "Pool", creator: "us
 const pool: CollectionPoolSnapshot = { title: "资格赛", tournament: "ASC 星域杯", season: "S1", reference: { provider: "opp", url: "https://example.com/pool.json" }, slots: [] };
 const entry = (id: number, set: number | null): CollectionEntry => ({ id: `${id}`, beatmap_id: id, beatmapset_id: set, checksum: null, ruleset: "osu", title: "Song", artist: "Artist", creator: "Mapper", difficulty_name: "Hard", resolved: false });
 beforeEach(() => {
-  vi.clearAllMocks(); downloads.state.busy = false;
+  vi.clearAllMocks();
   vi.mocked(desktopApi.queryCollectionEntries).mockResolvedValue({ items: [entry(1, 10), entry(2, 10), entry(3, null)], total: 3, offset: 0, limit: 100, revision: 3 });
 });
 function setup() {
@@ -33,10 +33,13 @@ it("downloads stored entries with exact difficulties and never writes or opens g
   expect(screen.getByText("仅保存在 OPP · osu!standard")).toBeInTheDocument();
   expect(onImportStable).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "下载图池" }));
-  await waitFor(() => expect(downloads.start).toHaveBeenCalledWith([
-    expect.objectContaining({ id: 10, beatmaps: [{ id: 1 }, { id: 2 }], allow_extra_difficulties: true }),
-  ], { provider: "nerinyan", openAfterDownload: false }));
-  expect(screen.getByRole("status")).toHaveTextContent("BID 3");
+  await waitFor(() => expect(request).toHaveBeenCalledWith(expect.objectContaining({
+    title: "Pool", defaultClient: null,
+  })));
+  await expect(request.mock.calls[0][0].items).resolves.toEqual({
+    items: [{ beatmapset_id: 10, title: "Song", artist: "Artist", expected_beatmap_ids: [1, 2], allow_extra_difficulties: true }],
+    warning: expect.stringContaining("BID 3"),
+  });
   expect(desktopApi.syncTournamentPoolCollection).not.toHaveBeenCalled();
   expect(desktopApi.writeStableCollections).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "导入 Stable" }));
@@ -51,9 +54,4 @@ it("syncs only on explicit request and invalidates summaries, browser and entry 
   await waitFor(() => expect(desktopApi.syncTournamentPoolCollection).toHaveBeenCalledOnce());
   expect(invalidate).toHaveBeenCalledWith({ queryKey: ["collections"] });
   expect(invalidate).toHaveBeenCalledWith({ queryKey: ["collection-entries", "pool"] }); client.clear();
-});
-it("disables starting another download while the shared session is active", () => {
-  downloads.state.busy = true; const { client } = setup();
-  expect(screen.getByRole("button", { name: "下载图池" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "取消当前下载" })).toBeInTheDocument(); client.clear();
 });

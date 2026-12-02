@@ -412,7 +412,6 @@ export function SimilarityStage({
   recommendation,
   playing,
   previewLoading,
-  downloading,
   completing,
   toolbar,
   details,
@@ -432,7 +431,6 @@ export function SimilarityStage({
   recommendation: boolean;
   playing: boolean;
   previewLoading: boolean;
-  downloading: boolean;
   completing: boolean;
   toolbar: ReactNode;
   details: ReactNode;
@@ -493,7 +491,7 @@ export function SimilarityStage({
             {result.ruleset === "mania" && result.pattern_view ? <section aria-label="候选谱面键型" className="similarity-candidate-patterns"><MmaPatternPanel compact view={result.pattern_view} /></section> : null}
             <div className="similarity-stage-actions">
               <button type="button" disabled={!online || previewLoading} onClick={onPreview}>{playing ? <Pause /> : <Headphones />}{playing ? "暂停试听" : "试听"}</button>
-              <button className="is-primary" type="button" disabled={!online || downloading} onClick={onDownload}><Download />{downloading ? "下载中" : "下载"}</button>
+              <button className="is-primary" type="button" disabled={!online} onClick={onDownload}><Download />下载</button>
               <button type="button" disabled={!online} onClick={() => setVisualPreview(true)}><ImageIcon />预览</button>
               <button type="button" disabled={!online} onClick={onCollect}><Heart />收藏</button>
               <div className="similarity-stage-navigation" aria-label="候选谱面切换">

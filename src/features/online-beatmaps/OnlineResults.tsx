@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type UIEvent } from "react";
-import { Ellipsis, X } from "lucide-react";
+import { Ellipsis } from "lucide-react";
 import type { OnlineBeatmapset } from "../../shared/types/osu";
 import { useIsPresent } from "motion/react";
 import { OnlineBeatmapSortBar } from "./OnlineBeatmapSortBar";
@@ -8,11 +8,11 @@ import { RESULT_CARD_HEIGHT, RESULT_GAP, resultLayout, visibleResultRows } from 
 import { scrollWheel } from "./scrollWheel";
 import { useOnlineLocalPresence } from "./useOnlineLocalPresence";
 
-export function OnlineResults({ items, selectedId, queuedIds, total, sort, variant, busy, loading, error, hasMore, onSort, onRandom, onChoose, onDownload, onLoadMore, onRetry, onAdd, onCollect, collecting, title, playingId, onPreview }: {
+export function OnlineResults({ items, selectedId, queuedIds, total, sort, variant, loading, error, hasMore, onSort, onRandom, onChoose, onDownload, onLoadMore, onRetry, onToggleSelection, onCollect, collecting, title, playingId, onPreview }: {
   title: string; playingId: number | null; onPreview: (set: OnlineBeatmapset) => void;
-  items: OnlineBeatmapset[]; selectedId?: number; queuedIds: Set<number>; total: number | null; sort: string; variant: "grid" | "sidebar"; busy: boolean; loading: boolean; error: string | null; hasMore: boolean;
+  items: OnlineBeatmapset[]; selectedId?: number; queuedIds: Set<number>; total: number | null; sort: string; variant: "grid" | "sidebar"; loading: boolean; error: string | null; hasMore: boolean;
   onSort: (sort: string) => void; onRandom: () => void; onChoose: (set: OnlineBeatmapset, beatmapId?: number) => void; onDownload: (set: OnlineBeatmapset) => void; onLoadMore: () => void; onRetry: () => void;
-  onAdd: (items: OnlineBeatmapset[]) => void; onCollect: (limit: number) => void; collecting: boolean;
+  onToggleSelection: (item: OnlineBeatmapset) => void; onCollect: (limit: number) => void; collecting: boolean;
 }) {
   const expanded = variant === "grid";
   const present = useIsPresent();
@@ -28,8 +28,6 @@ export function OnlineResults({ items, selectedId, queuedIds, total, sort, varia
     return () => panel?.removeEventListener("wheel", wheel);
   }, []);
   const [viewport, setViewport] = useState({ top: 0, height: 600, width: 380 });
-  const [multi, setMulti] = useState(false);
-  const [checked, setChecked] = useState<Set<number>>(() => new Set());
   const [limit, setLimit] = useState(100);
   const positions = useRef({ list: 0, grid: 0 });
   const previousExpanded = useRef(expanded);
@@ -71,7 +69,6 @@ export function OnlineResults({ items, selectedId, queuedIds, total, sort, varia
     root.current?.querySelector<HTMLButtonElement>(`[data-result-index="${pendingFocus.current}"]`)?.focus({ preventScroll: true });
     pendingFocus.current = null;
   }, [start, end, viewport]);
-  const toggle = (id: number) => setChecked((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   // 滚动位置更新用 rAF 合并:连续滚动事件只产生一次渲染,且值未变时跳过。
   const scrollFrame = useRef<number | null>(null);
   useEffect(() => () => { if (scrollFrame.current != null) cancelAnimationFrame(scrollFrame.current); }, []);
@@ -90,7 +87,7 @@ export function OnlineResults({ items, selectedId, queuedIds, total, sort, varia
       <OnlineBeatmapSortBar compact sort={sort} onChange={onSort} />
       <details className="online-batch-menu" ref={batchMenu} onKeyDown={(event) => { if (event.key === "Escape" && batchMenu.current) { batchMenu.current.open = false; batchMenu.current.querySelector("summary")?.focus(); } }}>
         <summary aria-label="更多结果操作" title="更多结果操作"><Ellipsis /></summary>
-        <div><button onClick={() => { setMulti(!multi); setChecked(new Set()); if (batchMenu.current) batchMenu.current.open = false; }}>{multi ? "退出多选" : "多选"}</button>
+        <div>
           <button disabled={!items.length} onClick={() => { onRandom(); if (batchMenu.current) batchMenu.current.open = false; }}>随机一首</button>
           <p>批量加入 · 当前筛选前 N 首</p><select aria-label="批量收集数量" value={limit} onChange={(event) => setLimit(Number(event.target.value))}>{[50, 100, 250, 500].map((value) => <option key={value} value={value}>{value} 首</option>)}</select>
           <button disabled={collecting} onClick={() => { onCollect(limit); if (batchMenu.current) batchMenu.current.open = false; }}>{collecting ? "正在收集…" : `加入前 ${limit} 首`}</button>
@@ -102,9 +99,9 @@ export function OnlineResults({ items, selectedId, queuedIds, total, sort, varia
         {items.slice(start * columns, end * columns).map((item, offset) => {
           const index = start * columns + offset;
           const column = index % columns;
-          return <OnlineResultCard presence={presence} key={`${item.id}:${variant}`} item={item} index={index} total={total ?? items.length} selected={selectedId === item.id} queued={queuedIds.has(item.id)} busy={busy} playing={playingId === item.id} multi={multi} checked={checked.has(item.id)}
+          return <OnlineResultCard presence={presence} key={`${item.id}:${variant}`} item={item} index={index} total={total ?? items.length} selected={selectedId === item.id} queued={queuedIds.has(item.id)} playing={playingId === item.id}
             style={{ top: layout.rows[Math.floor(index / columns)].top, left: `calc(${column * 100 / columns}% + ${column * RESULT_GAP / columns}px)`, width: `calc(${100 / columns}% - ${RESULT_GAP * (columns - 1) / columns}px)` }}
-            onHeight={onHeight} onChoose={(beatmapId) => onChoose(item, beatmapId)} onDownload={() => onDownload(item)} onPreview={() => onPreview(item)} onToggle={() => toggle(item.id)} onNavigate={(event) => {
+            onHeight={onHeight} onChoose={(beatmapId) => onChoose(item, beatmapId)} onDownload={() => onDownload(item)} onPreview={() => onPreview(item)} onToggle={() => onToggleSelection(item)} onNavigate={(event) => {
               if (event.altKey || event.ctrlKey || event.metaKey) return;
               let next: number;
               if (event.key === "ArrowDown") next = Math.min(items.length - 1, index + columns);
@@ -128,6 +125,5 @@ export function OnlineResults({ items, selectedId, queuedIds, total, sort, varia
       {!items.length && !loading && !error ? <p className="online-empty">没有匹配谱面，试试更换关键词或放宽筛选。</p> : null}
       {error ? <div className="online-empty" role="alert">{error}<button onClick={onRetry}>重试</button></div> : loading ? <p className="online-empty" role="status">正在加载谱面…</p> : hasMore ? <button className="online-load-more" onClick={onLoadMore}>加载更多</button> : items.length ? <p className="online-empty">已到达结果末尾</p> : null}
     </div>
-    {multi ? <footer className="online-multiselect"><span>已选 {checked.size} 首</span><button disabled={!checked.size} onClick={() => { onAdd(items.filter((item) => checked.has(item.id))); setChecked(new Set()); setMulti(false); }}>加入下载清单</button><button aria-label="取消多选" onClick={() => { setMulti(false); setChecked(new Set()); }}><X /></button></footer> : null}
   </section>;
 }

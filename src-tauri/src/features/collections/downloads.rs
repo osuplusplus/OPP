@@ -6,6 +6,7 @@ use std::{
     fs,
     io::{BufReader, Read},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use futures_util::{StreamExt, stream};
@@ -15,7 +16,7 @@ use tauri::{AppHandle, State};
 use super::{
     CollectionDownloadItem, CollectionInstallResult,
     service::{LocalPresenceCacheEntry, cached_local_presence, touch},
-    task::{emit_collection_progress, ensure_collection_task_active},
+    task::{check_collection_cancel, emit_collection_progress},
 };
 use crate::{
     error::{CommandError, CommandResult},
@@ -54,7 +55,19 @@ pub async fn get_collection_download_items(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> CommandResult<Vec<CollectionDownloadItem>> {
-    ensure_collection_task_active(&state)?;
+    let report = |phase: &str, processed, total, message| {
+        emit_collection_progress(&app, phase, processed, total, message)
+    };
+    collection_download_items(folder_ids, &state, &state.collection_task_cancel, &report).await
+}
+
+pub(crate) async fn collection_download_items(
+    folder_ids: Vec<String>,
+    state: &AppState,
+    cancel: &AtomicBool,
+    report: &(dyn Fn(&str, usize, usize, String) + Sync),
+) -> CommandResult<Vec<CollectionDownloadItem>> {
+    check_collection_cancel(cancel)?;
     let selected = folder_ids.into_iter().collect::<HashSet<_>>();
     let resolution_candidates = {
         let file = state
@@ -105,8 +118,7 @@ pub async fn get_collection_download_items(
         .collect::<BTreeSet<_>>();
     let mut scanned_resolution = HashMap::new();
     if stable_scan_at.is_some() && !checksums_to_scan.is_empty() {
-        emit_collection_progress(
-            &app,
+        report(
             "checking",
             cached_resolution.len(),
             cached_resolution.len() + checksums_to_scan.len(),
@@ -116,7 +128,7 @@ pub async fn get_collection_download_items(
                 checksums_to_scan.len()
             ),
         );
-        ensure_collection_task_active(&state)?;
+        check_collection_cancel(cancel)?;
         let found = state
             .local_analysis
             .find_beatmaps_by_md5(LocalClient::Stable, &checksums_to_scan)
@@ -127,8 +139,7 @@ pub async fn get_collection_download_items(
                 .map(|checksum| (checksum.clone(), found.contains_key(checksum))),
         );
     } else if !cached_resolution.is_empty() {
-        emit_collection_progress(
-            &app,
+        report(
             "checking",
             cached_resolution.len(),
             cached_resolution.len(),
@@ -182,14 +193,13 @@ pub async fn get_collection_download_items(
     };
 
     if !unresolved_checksums.is_empty() {
-        emit_collection_progress(
-            &app,
+        report(
             "checking",
             0,
             unresolved_checksums.len(),
             format!("正在查询 {} 个旧 MD5", unresolved_checksums.len()),
         );
-        let access_token = ensure_access_token(&state).await.map_err(|_| {
+        let access_token = ensure_access_token(state).await.map_err(|_| {
             CommandError::new(
                 "COLLECTION_LOOKUP_AUTH_REQUIRED",
                 format!(
@@ -203,9 +213,8 @@ pub async fn get_collection_download_items(
         let lookups = stream::iter(unresolved_checksums.iter().cloned())
             .map(|checksum| {
                 let access_token = &access_token;
-                let state = &state;
                 async move {
-                    ensure_collection_task_active(state)?;
+                    check_collection_cancel(cancel)?;
                     let value = state
                         .api
                         .lookup_beatmap_by_checksum(access_token, &checksum)
@@ -233,8 +242,7 @@ pub async fn get_collection_download_items(
                 resolved.insert(checksum, value);
             }
             processed += 1;
-            emit_collection_progress(
-                &app,
+            report(
                 "checking",
                 processed,
                 unresolved_checksums.len(),
@@ -410,6 +418,49 @@ pub(super) fn parse_archive_beatmap(bytes: &[u8]) -> (Option<i32>, DownloadedBea
     )
 }
 
+pub(crate) fn install_job_downloads(
+    folder_ids: Vec<String>,
+    archive_paths: Vec<String>,
+    state: &AppState,
+    cancel: &AtomicBool,
+    report: &(dyn Fn(&str, usize, usize, String) + Sync),
+) -> CommandResult<CollectionInstallResult> {
+    let mut result = CollectionInstallResult {
+        installed_sets: 0,
+        extracted_sets: 0,
+        resolved_entries: 0,
+        unresolved_entries: 0,
+    };
+    let mut group = Vec::new();
+    let mut expanded = 0u128;
+    let mut install = |paths| {
+        let installed = install_downloads(folder_ids.clone(), paths, state, cancel, report)?;
+        result.installed_sets += installed.installed_sets;
+        result.extracted_sets += installed.extracted_sets;
+        result.resolved_entries += installed.resolved_entries;
+        result.unresolved_entries = installed.unresolved_entries;
+        Ok::<_, CommandError>(())
+    };
+    for path in archive_paths {
+        check_collection_cancel(cancel)?;
+        let archive = zip::ZipArchive::new(BufReader::new(fs::File::open(&path)?))
+            .map_err(|error| CommandError::new("INVALID_ARCHIVE", error.to_string()))?;
+        let bytes = archive.decompressed_size().unwrap_or(u128::MAX);
+        if !group.is_empty()
+            && expanded.saturating_add(bytes) > u128::from(MAX_INSTALL_EXPANDED_BYTES)
+        {
+            install(std::mem::take(&mut group))?;
+            expanded = 0;
+        }
+        expanded = expanded.saturating_add(bytes);
+        group.push(path);
+    }
+    if !group.is_empty() {
+        install(group)?;
+    }
+    Ok(result)
+}
+
 /// Tauri 命令：读取已下载曲包、解压进 stable 的 Songs 目录并回填精确 MD5。
 /// 曲包由 OPP 直接解压（不依赖 osu! 启动时序）；解压进 Songs 在 osu! 运行时
 /// 也是安全的（游戏 F5/重启时自动发现新谱面），collection.db 写回在其后统一
@@ -421,7 +472,26 @@ pub fn install_collection_downloads(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> CommandResult<CollectionInstallResult> {
-    ensure_collection_task_active(&state)?;
+    let report = |phase: &str, processed, total, message| {
+        emit_collection_progress(&app, phase, processed, total, message)
+    };
+    install_downloads(
+        folder_ids,
+        archive_paths,
+        &state,
+        &state.collection_task_cancel,
+        &report,
+    )
+}
+
+pub(crate) fn install_downloads(
+    folder_ids: Vec<String>,
+    archive_paths: Vec<String>,
+    state: &AppState,
+    cancel: &AtomicBool,
+    report: &(dyn Fn(&str, usize, usize, String) + Sync),
+) -> CommandResult<CollectionInstallResult> {
+    check_collection_cancel(cancel)?;
     let source = state.local_analysis.source_status(LocalClient::Stable)?;
     if !source.valid || source.install_root.is_none() {
         return Err(CommandError::new(
@@ -446,8 +516,7 @@ pub fn install_collection_downloads(
     let songs_root = PathBuf::from(source.install_root.clone().unwrap_or_default()).join("Songs");
     fs::create_dir_all(&songs_root)?;
     let mut task_expanded_size = 0u64;
-    emit_collection_progress(
-        &app,
+    report(
         "installing",
         0,
         archive_total,
@@ -455,7 +524,7 @@ pub fn install_collection_downloads(
     );
     // 每个曲包（及包内文件）处理前都检查任务开关，保证可随时取消。
     for value in archive_paths {
-        ensure_collection_task_active(&state)?;
+        check_collection_cancel(cancel)?;
         let archive_path = PathBuf::from(value);
         if !archive_path.is_file()
             || !archive_path
@@ -483,7 +552,7 @@ pub fn install_collection_downloads(
         }
         let mut archive_maps = Vec::<(Option<i32>, DownloadedBeatmap)>::new();
         for index in 0..archive.len() {
-            ensure_collection_task_active(&state)?;
+            check_collection_cancel(cancel)?;
             let mut file = archive
                 .by_index(index)
                 .map_err(|error| CommandError::new("INVALID_ARCHIVE", error.to_string()))?;
@@ -530,7 +599,13 @@ pub fn install_collection_downloads(
         // 解压进 Songs：不依赖 osu! 启动时序（交给游戏进口在启动竞态下会
         // 整批丢失参数并弹系统报错），stable 启动/刷新时自动发现新谱面；
         // 已安装同前缀目录的曲包跳过，下载文件保留原处。
-        if extract_into_songs(&songs_root, &archive_path, &mut archive, &archive_maps)? {
+        if extract_into_songs(
+            &songs_root,
+            &archive_path,
+            &mut archive,
+            &archive_maps,
+            cancel,
+        )? {
             extracted_sets += 1;
         }
         for (beatmap_id, map) in archive_maps {
@@ -542,8 +617,7 @@ pub fn install_collection_downloads(
             }
         }
         installed_sets += 1;
-        emit_collection_progress(
-            &app,
+        report(
             "installing",
             installed_sets,
             archive_total,
@@ -589,7 +663,7 @@ pub fn install_collection_downloads(
                 .or_insert(map);
         }
     }
-    ensure_collection_task_active(&state)?;
+    check_collection_cancel(cancel)?;
     // 以曲包内 .osu 的精确 MD5 回填未解析条目，并预写存在性缓存避免重复扫描。
     state.collections.update(|file| {
         let mut resolved_entries = 0usize;
@@ -679,6 +753,7 @@ fn extract_into_songs(
     archive_path: &Path,
     archive: &mut zip::ZipArchive<BufReader<fs::File>>,
     maps: &[(Option<i32>, DownloadedBeatmap)],
+    cancel: &AtomicBool,
 ) -> CommandResult<bool> {
     // 谱面集 ID 优先取包内解析结果，老格式回退到文件名前缀（下载命名保证以 ID 开头）。
     let set_id = maps
@@ -717,27 +792,37 @@ fn extract_into_songs(
         _ => set_id.to_string(),
     };
     let destination = songs_root.join(sanitize_path_component(&folder_name));
-    fs::create_dir_all(&destination)?;
-    for index in 0..archive.len() {
-        let mut file = archive
-            .by_index(index)
-            .map_err(|error| CommandError::new("INVALID_ARCHIVE", error.to_string()))?;
-        // 只接受压缩包内部相对路径，拒绝绝对路径与 `..` 越界（zip-slip）。
-        let Some(relative) = file.enclosed_name() else {
-            continue;
-        };
-        let relative = sanitize_relative_path(&relative);
-        let target = destination.join(relative);
-        if file.is_dir() {
-            fs::create_dir_all(target)?;
-            continue;
+    // Publish the folder only after extraction succeeds so a retry never skips a partial set.
+    let staging = songs_root.join(format!(".opp-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&staging)?;
+    let extracted = (|| {
+        for index in 0..archive.len() {
+            check_collection_cancel(cancel)?;
+            let mut file = archive
+                .by_index(index)
+                .map_err(|error| CommandError::new("INVALID_ARCHIVE", error.to_string()))?;
+            let Some(relative) = file.enclosed_name() else {
+                continue;
+            };
+            let target = staging.join(sanitize_relative_path(&relative));
+            if file.is_dir() {
+                fs::create_dir_all(target)?;
+                continue;
+            }
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut output = fs::File::create(&target)?;
+            std::io::copy(&mut file, &mut output)?;
         }
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut output = fs::File::create(&target)?;
-        std::io::copy(&mut file, &mut output)?;
+        check_collection_cancel(cancel)?;
+        fs::rename(&staging, &destination)?;
+        Ok::<_, CommandError>(())
+    })();
+    if extracted.is_err() {
+        let _ = fs::remove_dir_all(staging);
     }
+    extracted?;
     Ok(true)
 }
 
@@ -747,6 +832,14 @@ fn extract_into_songs(
 pub(crate) fn import_archives_into_stable_songs(
     state: &AppState,
     archive_paths: &[String],
+) -> CommandResult<(usize, Vec<String>)> {
+    import_archives_with_cancel(state, archive_paths, &AtomicBool::new(false))
+}
+
+pub(crate) fn import_archives_with_cancel(
+    state: &AppState,
+    archive_paths: &[String],
+    cancel: &AtomicBool,
 ) -> CommandResult<(usize, Vec<String>)> {
     let source = state.local_analysis.source_status(LocalClient::Stable)?;
     let Some(root) = source.install_root.filter(|_| source.valid) else {
@@ -760,6 +853,9 @@ pub(crate) fn import_archives_into_stable_songs(
     let mut handled = 0usize;
     let mut failures = Vec::new();
     for value in archive_paths {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
         let path = PathBuf::from(value);
         let valid = path.is_file()
             && path
@@ -794,10 +890,11 @@ pub(crate) fn import_archives_into_stable_songs(
                 file.read_to_end(&mut map_bytes)?;
                 maps.push(parse_archive_beatmap(&map_bytes));
             }
-            extract_into_songs(&songs_root, &path, &mut archive, &maps)
+            extract_into_songs(&songs_root, &path, &mut archive, &maps, cancel)
         })();
         match result {
             Ok(_) => handled += 1,
+            Err(_) if cancel.load(Ordering::Relaxed) => break,
             Err(error) => failures.push(format!("无法导入 {}：{}", path.display(), error.message)),
         }
     }

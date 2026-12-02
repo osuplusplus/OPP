@@ -10,7 +10,7 @@ const set: OnlineBeatmapset = { id: 1, title: "Song", artist: "Artist", creator:
   { id: 10, beatmapset_id: 1, difficulty_rating: 2, total_length: 120, version: "Easy", mode: "osu", status: "ranked" },
   { id: 11, beatmapset_id: 1, difficulty_rating: 5, total_length: 120, version: "Insane", mode: "osu", status: "ranked" },
 ] };
-const props = () => ({ set, ruleset: "osu" as const, playing: false, busy: false, loading: false, onPreview: vi.fn(), onDownload: vi.fn(), onDetails: vi.fn(), onCollect: vi.fn(), onVisualPreview: vi.fn(), onSimilar: vi.fn(), onWebsite: vi.fn(), onDifficultyWebsite: vi.fn(), onSearchTitle: vi.fn() });
+const props = () => ({ set, ruleset: "osu" as const, playing: false, queued: false, loading: false, onPreview: vi.fn(), onDownload: vi.fn(), onToggleSelection: vi.fn(), onDetails: vi.fn(), onCollect: vi.fn(), onVisualPreview: vi.fn(), onSimilar: vi.fn(), onWebsite: vi.fn(), onDifficultyWebsite: vi.fn(), onSearchTitle: vi.fn() });
 
 describe("stage song controls", () => {
   it("tracks BID, searches titles, and keeps secondary actions behind More", async () => {

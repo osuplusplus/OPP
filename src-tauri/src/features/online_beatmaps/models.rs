@@ -69,7 +69,7 @@ pub struct CollectedBeatmapsets {
 }
 
 /// 单个谱面集的下载目标；`expected_beatmap_ids` 用于校验镜像压缩包难度是否与官网一致。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BeatmapDownloadItem {
     pub beatmapset_id: u64,
     pub artist: String,
@@ -117,7 +117,7 @@ pub struct BeatmapDownloadFailure {
 }
 
 /// 批量下载的最终汇总；`succeeded_beatmapset_ids` 同时包含新下载成功与跳过的谱面集。
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct BeatmapDownloadResult {
     pub destination: String,
     pub total: usize,

@@ -1,3 +1,5 @@
+@import "tailwindcss";
+
 /* 游戏内覆盖层样式：窗口本身透明，卡片/面板绘制半透明玻璃底。
    覆盖层始终使用暗色玻璃（叠在游戏画面上可读性优先），仅跟随主题色。 */
 
@@ -10,6 +12,18 @@
   --ov-line: rgba(255, 255, 255, 0.09);
   --ov-ok: #4ade80;
   --ov-warn: #fbbf24;
+  --text: var(--ov-text);
+  --text-muted: var(--ov-text-muted);
+  --line-strong: var(--ov-line);
+  --line-subtle: var(--ov-line);
+  --surface-panel: #151820;
+  --surface-float: var(--ov-glass-strong);
+  --surface-interactive: rgba(255, 255, 255, 0.05);
+  --surface-interactive-hover: rgba(255, 255, 255, 0.1);
+  --theme-primary: var(--ov-accent);
+  --theme-primary-light: var(--ov-accent);
+  --theme-primary-muted: rgba(255, 255, 255, 0.08);
+  --on-primary: #081018;
   font-family: "Segoe UI Variable Text", "Noto Sans SC", "Source Han Sans SC", "思源黑体",
     "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
   font-synthesis: none;
@@ -505,7 +519,7 @@ button, input, select { font: inherit; }
   gap: 4px;
 }
 
-.panel-download-line, .panel-mp-line {
+.panel-mp-line {
   font-size: 11px;
   color: var(--ov-text-muted);
   white-space: nowrap;
@@ -513,7 +527,6 @@ button, input, select { font: inherit; }
   text-overflow: ellipsis;
 }
 
-.panel-download-line { color: var(--ov-accent); }
 
 /* ---------- 面板标签页与聊天 ---------- */
 

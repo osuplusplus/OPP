@@ -573,7 +573,7 @@ pub async fn refresh_collections(
 
 /// 刷新实现：lazer 在阻塞线程上本地解析 `client.realm` 并全量替换镜像；
 /// stable 交给后台线程做 collection.db 解析与合并，避免阻塞调用方。
-pub(super) async fn refresh_impl(client: LocalClient, state: &AppState) -> CommandResult<()> {
+pub(crate) async fn refresh_impl(client: LocalClient, state: &AppState) -> CommandResult<()> {
     // stable 刷新把游戏侧状态镜像进内部副本：同名文件夹以游戏侧为准
     // （OPP 未写回的在线条目除外），游戏侧已删除的同步文件夹随之移除。
     if client == LocalClient::Lazer {
@@ -990,15 +990,22 @@ pub(super) fn write_stable_db(state: &AppState) -> CommandResult<CollectionWrite
 #[tauri::command(async)]
 pub fn write_stable_collections(
     state: State<'_, AppState>,
+    app: AppHandle,
 ) -> CommandResult<CollectionWriteResult> {
     ensure_collection_task_active(&state)?;
-    if stable_game_running(&state)? {
+    let written = write_stable_for_download(&state)?;
+    crate::features::online_beatmaps::complete_deferred_writes(&app, written.written_folders);
+    Ok(written)
+}
+
+pub(crate) fn write_stable_for_download(state: &AppState) -> CommandResult<CollectionWriteResult> {
+    if stable_game_running(state)? {
         return Err(CommandError::new(
             "GAME_RUNNING",
             "请关闭 osu!stable 后再写回收藏夹",
         ));
     }
-    write_stable_db(&state)
+    write_stable_db(state)
 }
 
 /// Tauri 命令：让指定收藏夹开始参与 `collection.db` 写回。

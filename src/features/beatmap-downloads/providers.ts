@@ -12,3 +12,12 @@ export function resolveDefaultDownloadProvider(
     ? provider
     : "sayobot";
 }
+
+export const downloadProviders = [
+  ["sayobot", "小夜 Sayobot"],
+  ["osudirect", "osu.direct"],
+  ["nekoha", "Nekoha Mirror"],
+  ["catboy", "Catboy"],
+  ["nerinyan", "Nerinyan"],
+  ["hinai", "Hinai"],
+] as const satisfies readonly (readonly [BeatmapDownloadProvider, string])[];

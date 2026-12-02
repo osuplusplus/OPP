@@ -32,11 +32,6 @@ export const hubApi = {
   importPack: desktopApi.importBeatmapHubPack,
   importCollector: desktopApi.importOsuCollectorCollection,
   onCollectorProgress: desktopApi.onOsuCollectorImportProgress,
-  beginTask: desktopApi.beginCollectionTask,
-  downloadItems: desktopApi.getCollectionDownloadItems,
-  download: desktopApi.downloadOnlineBeatmapsets,
-  install: desktopApi.installCollectionDownloads,
-  onDownloadProgress: desktopApi.onBeatmapDownloadProgress,
 };
 
 export const useBeatmapHubAuth = useCommunityIdentity;
@@ -100,13 +95,6 @@ export function useRomaiPoolDetail(poolId: string | null) {
 }
 export function useHubCollections(enabled: boolean) {
   return useQuery({ queryKey: ["collections", "summaries"], queryFn: desktopApi.listCollectionSummaries, enabled });
-}
-export function useHubDownloadConfig(enabled: boolean) {
-  return useQuery({ queryKey: [...hubKey, "download-config"], queryFn: async () => {
-    const [settings, sources] = await Promise.all([desktopApi.getSettings(), desktopApi.getLocalSources()]);
-    const stable = sources.find((source) => source.client === "stable" && source.valid && source.install_root);
-    return { settings, root: stable?.install_root ?? null };
-  }, enabled, gcTime: 0 });
 }
 export function useHubMetadata(pack: BeatmapHubPack | undefined) {
   return useQuery({

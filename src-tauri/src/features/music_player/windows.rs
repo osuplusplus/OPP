@@ -14,6 +14,7 @@ use tauri::{Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, Webview
 pub(crate) fn background_tasks(state: &AppState) -> usize {
     state.local_analysis.music_background_tasks()
         + usize::from(state.beatmap_download.lock().is_ok_and(|v| v.is_some()))
+        + usize::from(state.download_queue.has_work())
         + usize::from(state.danser.is_busy())
         + usize::from(state.music_frontend_task.load(Ordering::Relaxed))
         + usize::from(

@@ -1,5 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Copy, Minus, Square, X } from "lucide-react";
 import { isTauri } from "../lib/tauri";
 
@@ -11,7 +11,7 @@ async function windowAction(action: "minimize" | "maximize" | "close") {
   if (action === "close") window.dispatchEvent(new Event("opp:request-close"));
 }
 
-export function TitleBar() {
+export function TitleBar({ actions }: { actions?: ReactNode }) {
   const [maximized, setMaximized] = useState(false);
   useEffect(() => {
     if (!isTauri()) return;
@@ -41,6 +41,7 @@ export function TitleBar() {
         <span className="pointer-events-none">OSU! Plus Plus</span>
       </div>
       <div className="ml-auto flex h-full items-center">
+        {actions}
         <button
           aria-label="最小化"
           className="opp-window-control grid h-full min-w-11 place-items-center text-slate-500 hover:bg-[var(--surface-interactive-hover)] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--theme-primary)]"

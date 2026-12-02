@@ -501,7 +501,7 @@ select option {
   padding: 1.25rem;
 }
 
-main .opp-section.overflow-hidden:not(.opp-interactive-surface):not(.opp-beatmap-card):not(.opp-beatmap-filter):not(.opp-download-panel) {
+main .opp-section.overflow-hidden:not(.opp-interactive-surface):not(.opp-beatmap-card):not(.opp-beatmap-filter) {
   border: 1px solid var(--line-strong);
   border-radius: 8px;
 }
@@ -868,11 +868,6 @@ body > [data-radix-portal] > [data-state][data-state="closed"]:not([role="dialog
 
 
 /* Shared actions in download results and collection pools. */
-.download-result-actions { display: grid; gap: 8px; min-width: 0; }
-.download-result-actions > div { display: flex; flex-wrap: wrap; gap: 8px; }
-.download-result-actions button { border: 1px solid var(--border-subtle, #64748b55); border-radius: 8px; padding: 7px 10px; color: inherit; background: var(--surface-interactive, #64748b15); text-align: left; overflow-wrap: anywhere; }
-.download-result-actions button:disabled { opacity: .6; }
-.download-result-actions p { width: 100%; font-size: 12px; overflow-wrap: anywhere; }
 
 /* Offscreen list-item skipping: pure-CSS windowing for long card lists
    (medal grid, download queue). `auto` in contain-intrinsic-size lets the

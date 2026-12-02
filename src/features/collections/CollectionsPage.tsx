@@ -1,7 +1,7 @@
 import { PaginatedList } from "../../shared/components/PaginatedList";
 import * as Dialog from "@radix-ui/react-dialog";
 import { open } from "@tauri-apps/plugin-dialog";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useBeforeUnload, useNavigate } from "react-router-dom";
 import {
@@ -20,14 +20,10 @@ import { RefreshPreviewDialog, type PendingCollectionRefresh } from "./RefreshPr
 import { desktopApi } from "../../shared/lib/tauri";
 import type {
   CollectionSharePreview,
-  BeatmapDownloadProgress,
-  BeatmapDownloadResult,
   CommandError,
 } from "../../shared/types/osu";
-import { resolveDefaultDownloadProvider } from "../online-beatmaps/downloadProvider";
-import { createDownloadProgressDisplay } from "../online-beatmaps/downloadProgressDisplay";
+import { requestBeatmapDownload, waitForDownloadJob } from "../beatmap-downloads/api";
 import { collectionsQueryKey, collectionSummariesKey, collectionEntriesKey, useCollectionSummaries, useRefreshCollections } from "./api";
-import { beginCollectionTask, throwIfCollectionTaskCancelled, updateCollectionTask } from "./taskStatus";
 
 function ImportPreviewDialog({
   preview,
@@ -38,7 +34,7 @@ function ImportPreviewDialog({
   preview: CollectionSharePreview | null;
   busy: boolean;
   onCancel: () => void;
-  onConfirm: () => void;
+  onConfirm: (download: boolean) => void;
 }) {
   return (
     <Dialog.Root onOpenChange={(open) => !open && onCancel()} open={Boolean(preview)}>
@@ -77,7 +73,8 @@ function ImportPreviewDialog({
               </div>
               <div className="flex justify-end gap-2 border-t border-white/[0.08] p-5">
                 <Button disabled={busy} onClick={onCancel} variant="ghost">取消</Button>
-                <Button loading={busy} onClick={onConfirm}>{preview.downloadable_count ? "导入并自动补齐" : "确认导入为新收藏夹"}</Button>
+                <Button loading={busy} onClick={() => onConfirm(false)}>{preview.downloadable_count ? "仅导入收藏夹" : "确认导入为新收藏夹"}</Button>
+                {preview.downloadable_count > 0 && <Button disabled={busy} variant="primary" onClick={() => onConfirm(true)}>导入并补齐</Button>}
               </div>
             </>
           ) : null}
@@ -131,7 +128,6 @@ export function CollectionsPage() {
       setBusy(false);
     }
   };
-  const collectionDownloadActive = useRef(false);
   const [leavePrompt, setLeavePrompt] = useState(false);
   const [pendingNavigation, setPendingNavigation] = useState<string | null>(null);
   const navigate = useNavigate();
@@ -157,28 +153,6 @@ export function CollectionsPage() {
     event.returnValue = "";
   });
 
-  useEffect(() => {
-    let dispose: (() => void) | undefined;
-    let active = true;
-    // 并行下载会交替上报各自的曲名，经状态适配器固定为一个进行中的条目，避免提示来回闪烁。
-    const progressDisplay = createDownloadProgressDisplay();
-    void desktopApi.onBeatmapDownloadProgress((progress: BeatmapDownloadProgress) => {
-      if (!collectionDownloadActive.current) return;
-      if (progress.phase === "finished") {
-        setNotice(`曲包下载完成（成功 ${progress.completed}、跳过 ${progress.skipped}、失败 ${progress.failed}），正在准备安装…`);
-        return;
-      }
-      if (progress.phase === "cancelled") {
-        setNotice("缺失曲包下载已取消。");
-        return;
-      }
-      const visible = progressDisplay.update(progress);
-      const current = Math.min(progress.total, progress.processed + (progress.phase === "downloading" ? 1 : 0));
-      setNotice(`正在下载缺失曲包 ${current}/${progress.total}${visible?.current_title ? `：${visible.current_title}` : ""}`);
-    }).then((unlisten) => { if (active) dispose = unlisten; else unlisten(); });
-    return () => { active = false; dispose?.(); };
-  }, []);
-
   const changed = useCallback(async (folderId?: string, entryId?: string) => {
     if (!folderId) {
       await queryClient.invalidateQueries({ queryKey: collectionsQueryKey });
@@ -201,169 +175,9 @@ export function CollectionsPage() {
       ]);
     }
   }, [queryClient]);
-  const downloadFoldersToGame = useCallback(async (folderIds: string[]) => {
-    await desktopApi.beginCollectionTask();
-    setNotice("正在检查收藏夹中的缺失谱面…");
-    beginCollectionTask({ phase: "checking", message: "正在检查收藏夹中的缺失谱面和旧 MD5…", processed: 0, total: 0, errors: [] });
-    const detectedItems = await desktopApi.getCollectionDownloadItems(folderIds);
-    throwIfCollectionTaskCancelled();
-    const items = [...new Map(detectedItems.map((item) => [item.beatmapset_id, item])).values()];
-    if (!items.length) {
-      updateCollectionTask({ phase: "completed", message: "没有需要下载的缺失曲包" });
-      return null;
-    }
-
-    const stable = (await desktopApi.getLocalSources()).find((source) => source.client === "stable");
-    if (!stable?.valid || !stable.install_root) {
-      throw new Error("请先在设置中配置有效的 osu!stable 安装目录，才能将线上谱面自动下载到游戏。");
-    }
-
-    const settings = await desktopApi.getSettings();
-    const root = stable.install_root.replace(/[\\/]+$/, "");
-    const destination = settings.beatmap_download_directory || `${root}\\OPP Downloads`;
-    collectionDownloadActive.current = true;
-    setNotice(`准备下载 ${items.length} 个缺失曲包…`);
-    updateCollectionTask({ phase: "downloading", message: `准备下载 ${items.length} 个缺失曲包…`, processed: 0, total: items.length });
-    try {
-      // 单次批量下载与单次安装各限 500 个：缺失很多（如备份恢复）时
-      // 按批次顺序执行，逐批下载并回填 MD5，聚合结果供后续统一处理。
-      const BATCH_LIMIT = 500;
-      const batches: (typeof items)[] = [];
-      for (let offset = 0; offset < items.length; offset += BATCH_LIMIT) batches.push(items.slice(offset, offset + BATCH_LIMIT));
-      let completed = 0;
-      let skipped = 0;
-      let failed = 0;
-      const failures: BeatmapDownloadResult["failures"] = [];
-      const archivePaths: string[] = [];
-      let installedSets = 0;
-      let extractedSets = 0;
-      let resolvedEntries = 0;
-      let unresolvedEntries = 0;
-      for (let index = 0; index < batches.length; index++) {
-        const download = await desktopApi.downloadOnlineBeatmapsets({
-          destination,
-          provider: resolveDefaultDownloadProvider(settings),
-          overwrite: false,
-          include_video: settings.include_video_in_beatmap_downloads,
-          open_after_download: false,
-          items: batches[index],
-        });
-        throwIfCollectionTaskCancelled();
-        completed += download.completed;
-        skipped += download.skipped;
-        failed += download.failed;
-        failures.push(...download.failures);
-        const paths = download.completed_paths ?? [];
-        archivePaths.push(...paths);
-        updateCollectionTask({
-          phase: "downloading",
-          message: `已下载 ${index + 1}/${batches.length} 批，累计 ${archivePaths.length} 个曲包…`,
-          processed: Math.min(items.length, completed + skipped + failed),
-          total: items.length,
-        });
-        if (!paths.length) continue;
-        setNotice(`正在解压本批 ${paths.length} 个曲包进 Songs（累计 ${archivePaths.length} 个）并计算收藏难度 MD5…`);
-        updateCollectionTask({
-          phase: "installing",
-          message: `正在解压第 ${index + 1}/${batches.length} 批的 ${paths.length} 个曲包进 Songs…`,
-          processed: 0,
-          total: paths.length,
-          errors: failures.map((failure) => `#${failure.beatmapset_id} ${failure.title}：${failure.message}`),
-        });
-        const install = await desktopApi.installCollectionDownloads(folderIds, paths);
-        throwIfCollectionTaskCancelled();
-        installedSets += install.installed_sets;
-        extractedSets += install.extracted_sets;
-        resolvedEntries += install.resolved_entries;
-        unresolvedEntries += install.unresolved_entries;
-      }
-      if (!archivePaths.length) {
-        throw new Error(failed ? "缺失曲包下载失败，请检查下载源后重试。" : "没有找到可用于补齐收藏夹的曲包文件。");
-      }
-      changed();
-      return {
-        download: { destination, total: items.length, completed, skipped, failed, cancelled: false, failures, completed_paths: archivePaths },
-        install: { installed_sets: installedSets, extracted_sets: extractedSets, resolved_entries: resolvedEntries, unresolved_entries: unresolvedEntries },
-      };
-    } finally {
-      collectionDownloadActive.current = false;
-    }
-  }, [changed]);
-  const downloadMissingBeatmapsToGame = useCallback(() => downloadFoldersToGame((collections.data?.folders ?? []).filter((folder) => folder.source !== "lazer" && folder.stable_sync !== false).map((folder) => folder.id)), [collections.data?.folders, downloadFoldersToGame]);
-  const finalizeCollections = useCallback(async (completed: Awaited<ReturnType<typeof downloadFoldersToGame>>) => {
-    setBusy(true);
-    try {
-      throwIfCollectionTaskCancelled();
-      setNotice("正在安全写回 osu!stable/collection.db…");
-      updateCollectionTask({ phase: "writing", message: "曲包 MD5 已准备完成，正在统一写回 collection.db…", processed: 0, total: 1 });
-      // osu! 运行中写 collection.db 会被游戏退出时覆盖（且不安全），此时只延期：
-      // 下载与解压已完成，写回由 StableWriteBackWatcher 在游戏退出后自动补上。
-      let written: Awaited<ReturnType<typeof desktopApi.writeStableCollections>> | null = null;
-      let deferred = false;
-      try {
-        written = await desktopApi.writeStableCollections();
-      } catch (caught) {
-        // 游戏运行中：延期由全局监视器在游戏退出后补写。
-        if ((caught as CommandError)?.code === "GAME_RUNNING") {
-          deferred = true;
-        } else if ((caught as CommandError)?.code === "COLLECTION_CONFLICT") {
-          // osu! 退出时会重写 collection.db 导致指纹过期（常见且必然发生）：
-          // 先合并游戏侧收藏再重试一次，免去用户手动“读取 Stable”。
-          await desktopApi.refreshCollections("stable");
-          throwIfCollectionTaskCancelled();
-          written = await desktopApi.writeStableCollections();
-        } else {
-          throw caught;
-        }
-      }
-      throwIfCollectionTaskCancelled();
-      if (deferred) {
-        const message = completed
-          ? `${completed.install.extracted_sets} 个曲包已解压进 Songs（进入 osu! 歌曲列表后按几次 F5 刷新即可看到）；检测到 osu! 正在运行，收藏夹将在游戏退出后自动写回，重启 osu! 后在游戏内生效。`
-          : "检测到 osu! 正在运行，收藏夹更改将在游戏退出后自动写回（重启 osu! 后在游戏内生效）。";
-        setNotice(message);
-        updateCollectionTask({ phase: "completed", message, processed: 1, total: 1 });
-        changed();
-        return true;
-      }
-      if (!completed) {
-        const message = `已写回 ${written!.written_folders} 个收藏夹，没有需要导入的缺失曲包。`;
-        setNotice(message);
-        updateCollectionTask({ phase: "completed", message, processed: 1, total: 1 });
-        changed();
-        return true;
-      }
-      // 曲包已在 install 步骤解压进 Songs（不依赖 osu! 启动时序），这里只汇总结果：
-      // 部分下载失败不影响整体完成态，失败项仍列在错误信息里供逐个处理。
-      const extracted = completed.install.extracted_sets;
-      const errors = completed.download.failures.map((failure) => `#${failure.beatmapset_id} ${failure.title}：${failure.message}`);
-      const message = `已写回 ${written!.written_folders} 个收藏夹，${extracted} 个曲包已解压进 Songs；进入 osu! 歌曲列表后按几次 F5 刷新，新曲包文件夹才会出现（游戏未运行时启动 osu! 即自动扫描）${errors.length ? `；${errors.length} 项下载失败` : ""}。`;
-      setNotice(message);
-      updateCollectionTask({ phase: "completed", message, processed: completed.download.total, total: completed.download.total, errors });
-      changed();
-      return errors.length === 0;
-    } catch (caught) {
-      const message = (caught as CommandError).message ?? String(caught);
-      setNotice(message);
-      updateCollectionTask({ phase: "failed", message: "写回收藏夹失败", errors: [message] });
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  }, [changed]);
   const downloadOneFolder = async (folderId: string) => {
-    try {
-      if (collections.data?.folders.find((folder) => folder.id === folderId)?.stable_sync === false) {
-        await desktopApi.enableCollectionStableSync(folderId);
-        await changed();
-      }
-      const result = await downloadFoldersToGame([folderId]);
-      await finalizeCollections(result);
-    } catch (caught) {
-      const message = (caught as CommandError).message ?? String(caught);
-      updateCollectionTask({ phase: "failed", message: "收藏夹补齐失败", errors: [message] });
-      throw caught;
-    }
+    const folder = collections.data?.folders.find((item) => item.id === folderId);
+    await requestBeatmapDownload({ title: folder?.name ?? "收藏夹补齐", folderIds: [folderId], writeBack: true });
   };
 
   useEffect(() => {
@@ -373,9 +187,6 @@ export function CollectionsPage() {
       if (cancelled) return;
       if (!status.in_sync) {
         setNotice(status.game_changed ? "游戏收藏夹已变更，点击“读取 Stable”将重新读取 Stable 数据。" : "软件收藏夹有待写回的更改。");
-      }
-      if (status.missing_downloadable_count > 0) {
-        setNotice(`收藏夹发现 ${status.missing_downloadable_count} 个缺失谱面集，可点击“补齐并写回 Stable”处理。`);
       }
     }).catch(() => undefined);
     return () => { cancelled = true; };
@@ -393,23 +204,46 @@ export function CollectionsPage() {
     } catch (caught) { setNotice((caught as CommandError).message ?? String(caught)); }
     finally { setBusy(false); }
   };
-  const confirmImport = async () => { setBusy(true); try { const shouldDownload = Boolean(preview?.downloadable_count); const imported = await desktopApi.importCollectionShare(shareCode); setShareCode(""); setPreview(null); changed(); if (shouldDownload) { const result = await downloadFoldersToGame([imported.id]); await finalizeCollections(result); } else { const message = `已导入“${imported.name}”，包含 ${imported.entries.length} 个难度。`; setNotice(message); updateCollectionTask({ phase: "completed", message }); } } catch (caught) { const message = (caught as CommandError).message ?? String(caught); setNotice(message); updateCollectionTask({ phase: "failed", message: "分享码导入补齐失败", errors: [message] }); } finally { setBusy(false); } };
-  const writeWithAutoDownload = async () => {
+  const confirmImport = async (download: boolean) => {
+    const name = preview?.name ?? "分享收藏夹";
     setBusy(true);
+    setPreview(null);
+    const imported = desktopApi.importCollectionShare(shareCode).then((folder) => {
+      setShareCode("");
+      void changed();
+      return folder;
+    });
     try {
-      const completed = await downloadMissingBeatmapsToGame();
-      return await finalizeCollections(completed);
+      if (download) {
+        const confirmation = requestBeatmapDownload({
+          title: name, folderIds: imported.then((folder) => [folder.id]), writeBack: true,
+        });
+        await Promise.all([imported, confirmation]);
+      } else {
+        const folder = await imported;
+        setNotice(`已导入“${folder.name}”，包含 ${folder.entries.length} 个难度。`);
+      }
     } catch (caught) {
-      const message = (caught as CommandError).message ?? String(caught);
-      setNotice(message);
-      updateCollectionTask({ phase: "failed", message: "收藏夹同步失败", errors: [message] });
-      return false;
+      if (!download) setNotice((caught as CommandError).message ?? String(caught));
     } finally {
       setBusy(false);
     }
   };
+  const writeWithAutoDownload = () => requestBeatmapDownload({
+    title: "Stable 收藏夹补齐",
+    folderIds: (collections.data?.folders ?? []).filter((folder) => folder.source !== "lazer" && folder.stable_sync !== false).map((folder) => folder.id),
+    writeBack: true,
+  });
   const completeLeave = () => { const target = pendingNavigation; setLeavePrompt(false); setPendingNavigation(null); if (target) navigate(target); };
-  const saveAndLeave = async () => { if (await writeWithAutoDownload()) completeLeave(); };
+  const saveAndLeave = async () => {
+    setBusy(true);
+    try {
+      const job = await writeWithAutoDownload();
+      if (job && (await waitForDownloadJob(job)).phase === "completed") completeLeave();
+    } finally {
+      setBusy(false);
+    }
+  };
   const discardAndLeave = completeLeave;
   const stay = () => { setLeavePrompt(false); setPendingNavigation(null); };
 
@@ -428,7 +262,7 @@ export function CollectionsPage() {
       <div className="mt-5 text-xs text-slate-400">{collections.data?.sources.map((source) => <p className="mt-2" key={source.client}>{source.client}: {source.message}</p>)}</div>
       <div className="collection-modal-actions"><Dialog.Close>完成</Dialog.Close></div>
     </Dialog.Content></Dialog.Portal></Dialog.Root>
-    <ImportPreviewDialog busy={busy} onCancel={() => setPreview(null)} onConfirm={() => void confirmImport()} preview={preview} />
+    <ImportPreviewDialog busy={busy} onCancel={() => setPreview(null)} onConfirm={(download) => void confirmImport(download)} preview={preview} />
     <RefreshPreviewDialog busy={busy} onCancel={() => setRefreshPreview(null)} onConfirm={() => void confirmRefresh()} pending={refreshPreview} />
     <AppDialog closeDisabled={busy} description="收藏夹修改已保存在 OPP。离开前是否写回 osu!stable？" footer={<><Button disabled={busy} onClick={stay} variant="ghost">留在此页</Button><Button disabled={busy} onClick={discardAndLeave} variant="secondary">暂不写回</Button><Button loading={busy} onClick={() => void saveAndLeave()}><Save className="size-4" />写回并离开</Button></>} onOpenChange={(open) => { if (!open && !busy) stay(); }} open={leavePrompt} size="sm" title="收藏夹尚未写回游戏"><p className="text-sm leading-6 text-slate-300">选择暂不写回只会离开当前页面，不会丢失 OPP 中的修改。</p></AppDialog>
   </>;

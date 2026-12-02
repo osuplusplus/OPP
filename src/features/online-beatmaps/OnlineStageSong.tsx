@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Download, Heart, Headphones, Pause, ListMusic, ImageIcon, ExternalLink, ScanSearch, Search, Ellipsis } from "lucide-react";
+import { Download, Heart, Headphones, Pause, ListMusic, ImageIcon, ExternalLink, ScanSearch, Search, Ellipsis, Square, SquareCheck } from "lucide-react";
 import type { OnlineBeatmapset, Ruleset } from "../../shared/types/osu";
 import { durationLabel, normalizePreviewUrl } from "./filters";
 import { displayArtist, displayTitle } from "./stageModel";
@@ -9,9 +9,9 @@ import { LocalSetBadge, LocalDifficultyBadge } from "./localPresence";
 import { useOnlineLocalPresence } from "./useOnlineLocalPresence";
 import { OnlineStatusBadge } from "./OnlineStatusBadge";
 
-export function OnlineStageSong({ set, ruleset, playing, busy, loading, onPreview, onDownload, onDetails, onCollect, onVisualPreview, onSimilar, onWebsite, onDifficultyWebsite, onSearchTitle, initialBeatmapId }: {
-  set: OnlineBeatmapset; ruleset: Ruleset | null; playing: boolean; busy: boolean; loading: boolean;
-  onPreview: () => void; onDownload: () => void; onDetails: () => void; onCollect: () => void; onVisualPreview: () => void; onSimilar: (id: number, ruleset: Ruleset) => void; onWebsite: () => void;
+export function OnlineStageSong({ set, ruleset, playing, loading, queued, onPreview, onDownload, onToggleSelection, onDetails, onCollect, onVisualPreview, onSimilar, onWebsite, onDifficultyWebsite, onSearchTitle, initialBeatmapId }: {
+  set: OnlineBeatmapset; ruleset: Ruleset | null; playing: boolean; loading: boolean; queued: boolean;
+  onPreview: () => void; onDownload: () => void; onToggleSelection: () => void; onDetails: () => void; onCollect: () => void; onVisualPreview: () => void; onSimilar: (id: number, ruleset: Ruleset) => void; onWebsite: () => void;
   initialBeatmapId?: number | null;
   onDifficultyWebsite: (id: number, mode: Ruleset) => void; onSearchTitle: () => void;
 }) {
@@ -60,7 +60,8 @@ export function OnlineStageSong({ set, ruleset, playing, busy, loading, onPrevie
     ].map(([key, label, value]) => <div key={key} data-metric={key}><span>{label}</span><strong>{value}</strong></div>)}</div> : <p className="online-notice">暂无难度数据，可打开完整详情重试。</p>}
     <div className="online-song-actions">
       <button aria-label={playing ? "暂停试听" : "试听"} disabled={!normalizePreviewUrl(set.preview_url)} onClick={onPreview}>{playing ? <Pause /> : <Headphones />}{playing ? "暂停试听" : "试听"}</button>
-      <button className="is-primary" disabled={busy || set.availability?.download_disabled} title={set.availability?.download_disabled ? "该谱面禁止下载" : "下载谱面集"} onClick={onDownload}><Download />下载</button>
+      <button className="is-primary" disabled={set.availability?.download_disabled} title={set.availability?.download_disabled ? "该谱面禁止下载" : "下载谱面集"} onClick={onDownload}><Download />下载</button>
+      <button className="online-selection-toggle" type="button" aria-pressed={queued} disabled={!queued && set.availability?.download_disabled} onClick={onToggleSelection}>{queued ? <SquareCheck /> : <Square />}{queued ? "已选中" : "选中"}</button>
       <button onClick={onCollect}><Heart />收藏</button>
       <div className="online-song-more" ref={more} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setMoreOpen(false); }} onKeyDown={(event) => { if (event.key === "Escape") { setMoreOpen(false); moreButton.current?.focus(); } }}>
         <button ref={moreButton} aria-label="更多功能" title="更多功能" aria-expanded={moreOpen} aria-controls={moreId} onClick={() => setMoreOpen(!moreOpen)}><Ellipsis /></button>
