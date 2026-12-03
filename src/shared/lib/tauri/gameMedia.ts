@@ -1,5 +1,5 @@
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import type { DanserEnqueueRequest, DanserRenderJob, DanserStatus, GameMediaItem, GameReplayPayload, GameScreenshotPayload, GameSessionSummary, GameStatusSnapshot, ManiaConversionResult, NewReplaysDetected, OsuClient, ReplayFileSelection, ReplayMapInfo, ReplayRenderJob, ReplayRenderProgress, ReplayRenderRequest, Ruleset } from "../../types/osu";
+import type { DanserEnqueueRequest, DanserRenderJob, DanserStatus, GameMediaItem, GameReplayPayload, GameScreenshotPayload, GameSessionSummary, GameStatusSnapshot, ManiaConversionResult, ManiaLaneChart, NewReplaysDetected, OsuClient, ReplayFileSelection, ReplayMapInfo, ReplayRenderJob, ReplayRenderProgress, ReplayRenderRequest, Ruleset } from "../../types/osu";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { call, isTauri } from "./invoke";
 
@@ -18,6 +18,12 @@ export const gameMediaApi = {
 
   convertManiaBeatmaps: (paths: string[]) =>
     call<ManiaConversionResult>("convert_mania_beatmaps", { paths }),
+
+  inspectManiaLanes: (path: string) =>
+    call<ManiaLaneChart>("inspect_mania_lanes", { path }),
+
+  reduceManiaLanes: (path: string, keep: number[]) =>
+    call<string>("reduce_mania_lanes", { path, keep }),
 
   chooseGameReplayFiles: (client: OsuClient) => call<ReplayFileSelection>("choose_game_replay_files", { client }),
 
