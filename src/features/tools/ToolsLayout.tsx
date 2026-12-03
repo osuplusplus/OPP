@@ -2,6 +2,7 @@ import { Suspense, useState, type ReactNode } from "react";
 import { useOutlet, useLocation, useNavigate } from "react-router-dom";
 import { Cpu, FileCog, ImageIcon, Radio } from "lucide-react";
 import { cn } from "../../shared/lib/cn";
+import { MotionSurface } from "../../shared/components/MotionSurface";
 import { RouteDialog } from "../../shared/components/RouteDialog";
 
 const categories = [
@@ -40,7 +41,9 @@ export function ToolsLayout() {
       </aside>
       <main className="min-w-0 flex-1 overflow-hidden">
         {Object.entries(visited).map(([category, content]) => <div key={category} hidden={category !== activeCategory} className="h-full overflow-y-auto p-6">
-          <Suspense fallback={<p role="status" className="text-sm text-slate-400">正在加载工具…</p>}>{category === activeCategory ? outlet : content}</Suspense>
+          <Suspense fallback={<p role="status" className="text-sm text-slate-400">正在加载工具…</p>}>
+            <MotionSurface changeKey={category === activeCategory ? category : null} kind="section">{category === activeCategory ? outlet : content}</MotionSurface>
+          </Suspense>
         </div>)}
         {location.pathname !== categoryPath ? outlet : null}
       </main>

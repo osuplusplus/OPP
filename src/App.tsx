@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { HashRouter } from "react-router-dom";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -16,12 +16,14 @@ import { LocalDatabaseGate } from "./features/local-database/DatabaseSetup";
 
 function ThemeController() {
   const settings = useSettings();
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = document.documentElement;
     root.dataset.themePrimary = settings.data?.theme_primary ?? "cyan";
     root.dataset.themeSecondary = settings.data?.theme_secondary ?? "cyan";
     root.dataset.themeMode = settings.data?.theme_mode ?? "dark";
+    root.classList.toggle("reduce-motion", settings.data?.reduce_motion === true);
   }, [
+    settings.data?.reduce_motion,
     settings.data?.theme_mode,
     settings.data?.theme_primary,
     settings.data?.theme_secondary,

@@ -22,11 +22,13 @@ describe("route dialogs", () => {
     render(<MemoryRouter initialEntries={["/online/beatmaps"]}><AppRoutes /></MemoryRouter>);
     const search = await screen.findByLabelText("背景搜索");
     await user.type(search, "retained search");
-    await user.click(screen.getByRole("link", { name: "打开设置" }));
-    expect(await screen.findByRole("dialog", { name: "设置" })).toBeVisible();
+    const settingsLink = screen.getByRole("link", { name: "打开设置" });
+    await user.click(settingsLink);
+    expect(await screen.findByRole("dialog", { name: "设置" })).toHaveAttribute("data-opp-motion", "workspace");
     expect(search).toBeInTheDocument();
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(settingsLink).toHaveFocus());
     expect(screen.getByLabelText("背景搜索")).toBe(search);
     expect(search).toHaveValue("retained search");
     await user.click(screen.getByRole("link", { name: "打开工具" }));

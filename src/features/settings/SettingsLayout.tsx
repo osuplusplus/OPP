@@ -1,3 +1,4 @@
+import { MotionSurface } from "../../shared/components/MotionSurface";
 import { RouteDialog } from "../../shared/components/RouteDialog";
 import {
   SlidersHorizontal,
@@ -75,9 +76,9 @@ export function SettingsLayout({ children, activeCategory, onCategoryChange }: S
 
       {/* 右侧内容区域 */}
       <main className="flex-1 overflow-y-auto">
-        <div className="p-6">
+        <MotionSurface changeKey={activeCategory} className="p-6" kind="section">
           {children}
-        </div>
+        </MotionSurface>
       </main>
     </RouteDialog>
   );

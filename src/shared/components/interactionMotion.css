@@ -1,0 +1,72 @@
+/* Keep the shell still; distinguish centered workflows from anchored panels.
+   Restrict animated properties to opacity and transforms. Radix consumes the
+   closed-state keyframes to keep portaled content mounted through its exit. */
+:root {
+  --opp-motion-page-ms: 170;
+  --opp-motion-section-ms: 140;
+  --opp-motion-enter-ease: cubic-bezier(.16, 1, .3, 1);
+  --opp-motion-exit-ease: cubic-bezier(.4, 0, .8, .4);
+  --opp-motion-dialog-in: 185ms;
+  --opp-motion-dialog-out: 125ms;
+  --opp-motion-workspace-in: 215ms;
+  --opp-motion-workspace-out: 145ms;
+  --opp-motion-anchored-in: 165ms;
+  --opp-motion-anchored-out: 110ms;
+}
+
+[data-opp-motion="scrim"][data-state="open"] {
+  animation: opp-scrim-show 150ms ease-out backwards;
+}
+
+[data-opp-motion="scrim"][data-state="closed"] {
+  animation: opp-scrim-hide 110ms ease-in both;
+  pointer-events: none;
+}
+
+:is([data-opp-motion="dialog"], [data-opp-motion="workspace"], [data-opp-motion="anchored"])[data-state="open"] {
+  animation: opp-panel-show var(--opp-panel-in) var(--opp-motion-enter-ease) backwards;
+}
+
+:is([data-opp-motion="dialog"], [data-opp-motion="workspace"], [data-opp-motion="anchored"])[data-state="closed"] {
+  animation: opp-panel-hide var(--opp-panel-out) var(--opp-motion-exit-ease) both;
+  pointer-events: none;
+}
+
+[data-opp-motion="dialog"] {
+  --opp-panel-in: var(--opp-motion-dialog-in);
+  --opp-panel-out: var(--opp-motion-dialog-out);
+  --opp-panel-offset: 8px;
+  --opp-panel-scale: .985;
+}
+
+[data-opp-motion="workspace"] {
+  --opp-panel-in: var(--opp-motion-workspace-in);
+  --opp-panel-out: var(--opp-motion-workspace-out);
+  --opp-panel-offset: 12px;
+  --opp-panel-scale: .99;
+}
+
+[data-opp-motion="anchored"] {
+  --opp-panel-in: var(--opp-motion-anchored-in);
+  --opp-panel-out: var(--opp-motion-anchored-out);
+  --opp-panel-offset: -6px;
+  --opp-panel-scale: .99;
+  transform-origin: top right;
+}
+
+@keyframes opp-scrim-show { from { opacity: 0; } }
+@keyframes opp-scrim-hide { to { opacity: 0; } }
+
+@keyframes opp-panel-show {
+  from { opacity: 0; transform: translateY(var(--opp-panel-offset)) scale(var(--opp-panel-scale)); }
+}
+
+@keyframes opp-panel-hide {
+  to { opacity: 0; transform: translateY(calc(var(--opp-panel-offset) * .65)) scale(var(--opp-panel-scale)); }
+}
+
+:root.reduce-motion [data-opp-motion] { animation: none !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  [data-opp-motion] { animation: none !important; }
+}

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigate, useSearchParams, type Location } from "react-router-dom";
 import { isOverlayRoute, RouteOverlayContext } from "./routeOverlay";
 import { AppShell } from "./AppShell";
@@ -52,15 +52,26 @@ function TosuRedirect() {
 export function AppRoutes() {
   const location = useLocation();
   const navigate = useNavigate();
-  const [history, setHistory] = useState<{ current: Location; background: Location | null }>({ current: location, background: null });
-  let background = history.background;
-  if (history.current !== location) {
-    background = isOverlayRoute(location.pathname)
-      ? isOverlayRoute(history.current.pathname) ? history.background : history.current
-      : null;
-    setHistory({ current: location, background });
-  }
   const overlay = isOverlayRoute(location.pathname);
+  const [history, setHistory] = useState<{ current: Location; background: Location | null; exiting: Location | null }>({
+    current: location, background: null, exiting: null,
+  });
+  let { background, exiting } = history;
+  if (history.current !== location) {
+    const wasOverlay = isOverlayRoute(history.current.pathname);
+    background = overlay ? (wasOverlay ? history.background : history.current) : null;
+    exiting = overlay ? null : (wasOverlay ? history.current : history.exiting);
+    setHistory({ current: location, background, exiting });
+  }
+  useEffect(() => {
+    if (!exiting) return;
+    // Fallback for reduced motion, suspended chunks, or an interrupted animation.
+    const timeout = window.setTimeout(() => {
+      setHistory((state) => state.exiting === exiting ? { ...state, exiting: null } : state);
+    }, 200);
+    return () => window.clearTimeout(timeout);
+  }, [exiting]);
+  const overlayLocation = overlay ? location : exiting;
   const fallbackLocation = { ...location, pathname: "/online/beatmaps", search: "", hash: "" };
   return (
     <Suspense fallback={<AppLoading />}>
@@ -103,9 +114,13 @@ export function AppRoutes() {
           <Route path="*" element={<Navigate replace to="/online/beatmaps" />} />
         </Route>
       </Routes>
-      {overlay ? <RouteOverlayContext.Provider value={() => { if (background) navigate(-1); else navigate("/online/beatmaps", { replace: true }); }}>
-        <Suspense fallback={<div role="status" className="fixed inset-0 z-[70] grid place-items-center bg-black/50 text-sm text-white">正在加载…</div>}>
-          <Routes location={location}>
+      {overlayLocation ? <RouteOverlayContext.Provider value={{
+        open: overlay,
+        close: () => { if (background) navigate(-1); else navigate("/online/beatmaps", { replace: true }); },
+        finishExit: () => setHistory((state) => state.exiting === overlayLocation ? { ...state, exiting: null } : state),
+      }}>
+        <Suspense fallback={overlay ? <div role="status" className="fixed inset-0 z-[70] grid place-items-center bg-black/50 text-sm text-white">正在加载…</div> : null}>
+          <Routes location={overlayLocation}>
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="/tools" element={<ToolsLayout />}>
               <Route index element={<ToolsIndexRedirect />} />
