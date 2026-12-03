@@ -70,6 +70,7 @@ import type {
   GameScreenshotPayload,
   DefaultFileClients,
   ManiaConversionResult,
+  ManiaLaneChart,
   LocalSourceStatus,
   OAuthResult,
   OnlineBeatmapSearchQuery,
@@ -786,6 +787,15 @@ export const desktopApi = {
     });
     return typeof selected === "string" ? selected : null;
   },
+  chooseManiaLaneFile: async () => {
+    if (!isTauri()) throw { code: "TAURI_REQUIRED", message: "文件选择器仅可在 OPP 桌面应用中使用" } satisfies CommandError;
+    const selected = await openDialog({ multiple: false, title: "选择 Mania 谱面", filters: [{ name: "osu! beatmap", extensions: ["osu"] }] });
+    return typeof selected === "string" ? selected : null;
+  },
+  inspectManiaLanes: (path: string) =>
+    call<ManiaLaneChart>("inspect_mania_lanes", { path }),
+  reduceManiaLanes: (path: string, keep: number[]) =>
+    call<string>("reduce_mania_lanes", { path, keep }),
   chooseManiaBeatmaps: async () => {
     if (!isTauri()) throw { code: "TAURI_REQUIRED", message: "文件选择器仅可在 OPP 桌面应用中使用" } satisfies CommandError;
     const selected = await openDialog({ multiple: true, title: "选择 Malody 谱面", filters: [{ name: "Malody chart", extensions: ["mcz"] }] });

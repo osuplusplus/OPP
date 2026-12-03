@@ -122,9 +122,10 @@ pub(crate) use crate::{
     tools::{
         calculate_beatmap_pp, cancel_lazer_dedupe, cancel_video_fix, convert_mania_beatmaps,
         dedupe_lazer_files, fix_osu_videos, generate_beatmap_preview, get_default_file_clients,
-        get_lazer_disk_usage, inspect_beatmap_preview, open_beatmap_preview_output,
-        open_local_resource_in_explorer, read_beatmap_preview_output, save_beatmap_preview_output,
-        scan_osu_videos, set_default_file_client, set_display_gamma,
+        get_lazer_disk_usage, inspect_beatmap_preview, inspect_mania_lanes,
+        open_beatmap_preview_output, open_local_resource_in_explorer, read_beatmap_preview_output,
+        reduce_mania_lanes, save_beatmap_preview_output, scan_osu_videos, set_default_file_client,
+        set_display_gamma,
     },
 };
 
@@ -339,6 +340,8 @@ macro_rules! handler {
             cancel_lazer_dedupe,
             open_netease_music_search,
             convert_mania_beatmaps,
+            inspect_mania_lanes,
+            reduce_mania_lanes,
             inspect_beatmap_preview,
             generate_beatmap_preview,
             read_beatmap_preview_output,
