@@ -13,6 +13,7 @@ import { FileAssociationCard } from "./cards/FileAssociationCard";
 import { LazerDedupeCard } from "./cards/LazerDedupeCard";
 import { LazerDiskUsageCard } from "./cards/LazerDiskUsageCard";
 import { ManiaConverterCard } from "./cards/ManiaConverterCard";
+import { ManiaLaneCard } from "./cards/ManiaLaneCard";
 import { SpeedTestCard } from "./cards/SpeedTestCard";
 import { OtdPanel } from "./OtdPanel";
 import { TosuPage } from "./TosuPage";
@@ -27,7 +28,7 @@ export function GameToolsPage() {
 }
 
 export function BeatmapToolsPage() {
-  return <><ToolPageHeader title="谱面与预览" description="备份谱面列表、生成谱面预览、转换外部谱面格式，并修复导致 osu!stable 闪退的谱面视频。" /><div className="space-y-5"><BeatmapBackupCard /><BeatmapPreviewCard /><ManiaConverterCard /><VideoFixCard /></div></>;
+  return <><ToolPageHeader title="谱面与预览" description="备份谱面列表、生成谱面预览、转换外部谱面格式，并修复导致 osu!stable 闪退的谱面视频。" /><div className="space-y-5"><BeatmapBackupCard /><BeatmapPreviewCard /><ManiaConverterCard /><ManiaLaneCard /><VideoFixCard /></div></>;
 }
 
 export function SystemToolsPage() {

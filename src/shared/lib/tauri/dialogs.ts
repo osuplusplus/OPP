@@ -78,6 +78,12 @@ export const dialogsApi = {
     return typeof selected === "string" ? selected : null;
   },
 
+  chooseManiaLaneFile: async () => {
+    if (!isTauri()) throw { code: "TAURI_REQUIRED", message: "文件选择器仅可在 OPP 桌面应用中使用" } satisfies CommandError;
+    const selected = await openDialog({ multiple: false, title: "选择 Mania 谱面", filters: [{ name: "osu! beatmap", extensions: ["osu"] }] });
+    return typeof selected === "string" ? selected : null;
+  },
+
   chooseManiaBeatmaps: async () => {
     if (!isTauri()) throw { code: "TAURI_REQUIRED", message: "文件选择器仅可在 OPP 桌面应用中使用" } satisfies CommandError;
     const selected = await openDialog({ multiple: true, title: "选择 Malody 谱面", filters: [{ name: "Malody chart", extensions: ["mcz"] }] });
