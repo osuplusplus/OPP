@@ -2,6 +2,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Check, Clock3, Download, FolderOpen, ListChecks, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { RemoveScroll } from "react-remove-scroll";
 import { PaginatedList } from "../../shared/components/PaginatedList";
 import { Button } from "../../shared/components/ui";
 import { errorMessage, formatBytes } from "../../shared/lib/format";
@@ -86,8 +87,15 @@ export function DownloadCenter() {
       </button>
     </Dialog.Trigger>
     <Dialog.Portal>
-      <Dialog.Overlay data-opp-motion="scrim" className="fixed inset-0 z-[250] bg-black/25" />
-      <Dialog.Content data-dialog-layout="popover" data-opp-motion="anchored" className="download-center fixed right-3 top-[calc(var(--titlebar-height)+8px)] z-[255] flex max-h-[calc(100dvh-var(--titlebar-height)-20px)] w-[min(485px,calc(100vw-24px))] flex-col overflow-hidden rounded-2xl border text-[var(--text)] outline-none">
+      <div aria-hidden="true" data-state={open ? "open" : "closed"} data-opp-motion="scrim" className="pointer-events-auto fixed inset-0 z-[250] bg-black/25" />
+      <RemoveScroll
+        allowPinchZoom
+        as={Dialog.Content}
+        removeScrollBar={false}
+        data-dialog-layout="popover"
+        data-opp-motion="anchored"
+        className="download-center fixed right-3 top-[calc(var(--titlebar-height)+8px)] z-[255] flex max-h-[calc(100dvh-var(--titlebar-height)-20px)] w-[min(485px,calc(100vw-24px))] flex-col overflow-hidden rounded-2xl border text-[var(--text)] outline-none"
+      >
         <header className="flex items-center gap-3 border-b border-[var(--line-subtle)] px-4 py-3">
           <span className="download-center-icon" aria-hidden="true"><Download size={19} /></span>
           <div className="min-w-0 flex-1">
@@ -125,7 +133,7 @@ export function DownloadCenter() {
             {history.map(renderJob)}
           </section>}
         </div>
-      </Dialog.Content>
+      </RemoveScroll>
     </Dialog.Portal>
   </Dialog.Root>;
 }
