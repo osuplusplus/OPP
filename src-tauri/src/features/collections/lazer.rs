@@ -131,6 +131,7 @@ pub(super) async fn refresh_lazer_collections(state: &AppState) -> CommandResult
             let folders = build_lazer_folders(&realm_collections, &resolved, &previous_by_id, &now);
             file.folders.retain(|f| f.source != CollectionSource::Lazer);
             file.folders.extend(folders);
+            file.lazer_snapshot_path = Some(realm_path);
             Ok(())
         })
     })

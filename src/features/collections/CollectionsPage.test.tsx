@@ -1,10 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { expect, it, vi } from "vitest";
 import { desktopApi } from "../../shared/lib/tauri";
-import type { CollectionRefreshPreview } from "../../shared/types/osu";
+import type { CollectionFolderSummary, CollectionRefreshPreview } from "../../shared/types/osu";
 import { CollectionsPage } from "./CollectionsPage";
 
 vi.mock("../../shared/lib/tauri", async (original) => {
@@ -66,26 +66,28 @@ it("applies a no-diff read directly without the dialog", async () => {
   client.clear();
 });
 
-it("filters the collection grid by stable or lazer source", async () => {
-  const user = userEvent.setup();
-  const folder = (id: string, name: string, source: "stable" | "lazer" | "opp") => ({ id, name, creator: "op", source, read_only: false, pending_write: false, entry_count: 1, missing_count: 0, beatmapset_count: 1, revision: 1 });
-  vi.mocked(desktopApi.listCollectionSummaries).mockResolvedValue({
-    folders: [folder("s1", "Stable 包", "stable"), folder("l1", "Lazer 包", "lazer"), folder("o1", "OPP 自建", "opp")],
-    sources: [],
+it("updates the same OPP card with both client statuses when the collection data refreshes", async () => {
+  const folder: CollectionFolderSummary = {
+    id: "o1", name: "练习收藏", creator: "op", source: "opp", read_only: false, pending_write: false,
+    entry_count: 1, missing_count: 0, beatmapset_count: 1, revision: 1,
+    client_presence: { stable: "missing", lazer: "present" },
+  };
+  const updated = { folders: [{ ...folder, client_presence: { stable: "present", lazer: "present" } }], sources: [] } as const;
+  const updatedSnapshot = { folders: [...updated.folders], sources: [] };
+  vi.mocked(desktopApi.listCollectionSummaries)
+    .mockResolvedValueOnce({ folders: [folder], sources: [] })
+    .mockResolvedValueOnce(updatedSnapshot);
+  vi.mocked(desktopApi.previewCollectionRefresh).mockResolvedValueOnce({
+    client: "stable", has_changes: false, additions: [], updates: [], removals: [], preserved: [],
   });
+  vi.mocked(desktopApi.refreshCollectionSummaries).mockResolvedValueOnce(updatedSnapshot);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<QueryClientProvider client={client}><MemoryRouter><CollectionsPage /></MemoryRouter></QueryClientProvider>);
-  await screen.findByText("Stable 包");
-  expect(screen.getByText("Lazer 包")).toBeInTheDocument();
-  // 只看 lazer：stable 与 OPP 自建都隐藏。
-  await user.selectOptions(screen.getByRole("combobox", { name: "收藏夹来源" }), "lazer");
-  expect(screen.getByText("Lazer 包")).toBeInTheDocument();
-  expect(screen.queryByText("Stable 包")).not.toBeInTheDocument();
-  expect(screen.queryByText("OPP 自建")).not.toBeInTheDocument();
-  // 切回 stable 后 lazer 隐藏。
-  await user.selectOptions(screen.getByRole("combobox", { name: "收藏夹来源" }), "stable");
-  expect(screen.getByText("Stable 包")).toBeInTheDocument();
-  expect(screen.queryByText("Lazer 包")).not.toBeInTheDocument();
-  await user.selectOptions(screen.getByRole("combobox", { name: "收藏夹来源" }), "all");
+  const card = await screen.findByRole("button", { name: "打开收藏夹 练习收藏" });
+  expect(card).toHaveAccessibleDescription(/Stable.*未匹配.*lazer.*已有/);
+  await userEvent.click(screen.getByRole("button", { name: "读取 Stable" }));
+  await waitFor(() => expect(card).toHaveAccessibleDescription(/Stable.*已有.*lazer.*已有/));
+  expect(screen.getByRole("button", { name: "打开收藏夹 练习收藏" })).toBe(card);
+  expect(screen.queryByRole("combobox", { name: "收藏夹来源" })).not.toBeInTheDocument();
   client.clear();
 });

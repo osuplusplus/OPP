@@ -4,6 +4,7 @@ import { Folder, FolderOpen } from "lucide-react";
 import type { CollectionFolderSummary } from "../../shared/types/osu";
 import { useCollectionArtwork, useCollectionBrowser } from "./api";
 import { CollectionThumbnail } from "./CollectionThumbnail";
+import { CollectionPresenceBadges } from "./CollectionPresenceBadges";
 import { collectionDuration, collectionMetric } from "./browserModel";
 
 function FolderPreview({ folder, anchor, id, onEnter, onLeave }: { folder: CollectionFolderSummary; anchor: HTMLButtonElement | null; id: string; onEnter: () => void; onLeave: () => void }) {
@@ -28,7 +29,7 @@ function FolderPreview({ folder, anchor, id, onEnter, onLeave }: { folder: Colle
   }, [anchor]);
   const range = (values: [number, number] | null | undefined, digits: number) => values ? `${collectionMetric(values[0], digits)}–${collectionMetric(values[1], digits)}` : "—";
   return createPortal(<div id={id} ref={panel} className="collection-folder-preview" role="tooltip" style={position} onMouseEnter={onEnter} onMouseLeave={onLeave}>
-    <div className="collection-preview-heading"><span>{folder.source.toUpperCase()} · {folder.creator || "未署名"}</span><strong>{folder.name}</strong></div>
+    <div className="collection-preview-heading"><span>{folder.creator || "未署名"}</span><strong>{folder.name}</strong></div>
     <div className="collection-folder-covers">{artwork.data?.slice(0, 4).map((item) => <CollectionThumbnail item={item} key={`${item.client}:${item.resource_id}`} />)}</div>
     <div className="collection-preview-stats"><span><b>{folder.entry_count}</b>难度</span><span><b>{folder.beatmapset_count}</b>曲包</span><span><b>{overview?.local_count ?? "—"}</b>本地可用</span><span><b>{folder.missing_count}</b>待补齐</span></div>
     {overview && <>
@@ -47,14 +48,16 @@ export function CollectionFolderTile({ folder, onOpen }: { folder: CollectionFol
   const [preview, setPreview] = useState(false);
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const id = useId();
+  const presenceId = `${id}-presence`;
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const start = () => { clearTimeout(timer.current); timer.current = setTimeout(() => setPreview(true), 450); };
   const stop = () => { clearTimeout(timer.current); setPreview(false); };
   const leave = () => { clearTimeout(timer.current); timer.current = setTimeout(() => setPreview(false), 120); };
   useEffect(() => () => clearTimeout(timer.current), []);
-  return <><button ref={setAnchor} type="button" className={`collection-folder-tile ${preview ? "is-previewing" : ""}`} onClick={() => { stop(); onOpen(); }} onMouseEnter={start} onMouseLeave={leave} onFocus={start} onBlur={stop} onKeyDown={(event) => { if (event.key === "Escape") stop(); }} aria-label={`打开收藏夹 ${folder.name}`} aria-describedby={preview ? id : undefined}>
+  return <><button ref={setAnchor} type="button" className={`collection-folder-tile ${preview ? "is-previewing" : ""}`} onClick={() => { stop(); onOpen(); }} onMouseEnter={start} onMouseLeave={leave} onFocus={start} onBlur={stop} onKeyDown={(event) => { if (event.key === "Escape") stop(); }} aria-label={`打开收藏夹 ${folder.name}`} aria-describedby={preview ? `${presenceId} ${id}` : presenceId}>
     <span className="collection-folder-icon">{preview ? <FolderOpen /> : <Folder />}</span>
     <strong title={folder.name}>{folder.name}</strong><span>{folder.entry_count} 个难度 · {folder.beatmapset_count} 个曲包</span>
-    <small>{folder.source.toUpperCase()}{folder.pending_write ? " · 待写回" : ""}{folder.read_only ? " · 只读" : ""}{folder.missing_count > 0 ? ` · 缺失 ${folder.missing_count}` : " · 已齐全"}</small>
+    <CollectionPresenceBadges id={presenceId} presence={folder.client_presence} />
+    <small>{folder.read_only ? "只读 · " : ""}{folder.pending_write ? "待写回 · " : ""}{folder.missing_count > 0 ? `缺失 ${folder.missing_count}` : "已齐全"}</small>
   </button>{preview && <FolderPreview folder={folder} anchor={anchor} id={id} onEnter={() => clearTimeout(timer.current)} onLeave={leave} />}</>;
 }

@@ -10,6 +10,7 @@ import { BeatmapDetailDrawer } from "../local-analysis/LocalDetailDrawers";
 import { useLocalIndexStatus } from "../local-analysis/api";
 import { collectionBrowserKey, useCollectionBrowser } from "./api";
 import { CollectionFolderTile } from "./CollectionFolderTile";
+import { CollectionPresenceBadges } from "./CollectionPresenceBadges";
 import { CollectionBeatmapRow } from "./CollectionBeatmapRow";
 import { CollectionRecordDrawer } from "./CollectionRecordDrawer";
 import { CollectionBackdrop } from "./CollectionBackdrop";
@@ -31,8 +32,6 @@ export function CollectionExplorer({ folders, loading, failed, toolbar, onRetry,
   const [debounced, setDebounced] = useState(search);
   const [playerChoice, setPlayerChoice] = useState<string | null>(() => readSession("opp:collection-player", null));
   const [animated, setAnimated] = useState(() => readSession("opp:collection-motion", true));
-  // 来源筛选只作用于“全部收藏”网格；进入收藏夹或搜索结果时隐藏并失效，避免隐藏控件仍生效的困惑。
-  const [sourceFilter, setSourceFilter] = useState<"all" | "stable" | "lazer">(() => readSession("opp:collection-source-filter", "all"));
   const [record, setRecord] = useState<CollectionBrowseRow | null>(null);
   const [detail, setDetail] = useState<CollectionBrowseRow | null>(null);
   const [rename, setRename] = useState<string | null>(null);
@@ -89,8 +88,6 @@ export function CollectionExplorer({ folders, loading, failed, toolbar, onRetry,
   const refreshScores = () => run(async () => { const data = await desktopApi.refreshLocalScores(true); client.setQueryData(["local-score-status"], data); });
   const shownFolders = search.trim() ? folders.filter((f) => query.data?.matching_folders.includes(f.id)) : folders;
   const inResults = !!search.trim();
-  const inGridView = !folderId && !inResults;
-  const visibleFolders = inGridView && sourceFilter !== "all" ? shownFolders.filter((f) => f.source === sourceFilter) : shownFolders;
   return <section className="collection-explorer">
     <CollectionBackdrop key={folderId ?? "all"} folderId={folderId} animated={animated} />
     {!folderId && <><header className="collection-header"><div><small>YOUR BEATMAP LIBRARY</small><h1>谱面收藏夹</h1><p>整理曲包，记录每一次练习。</p></div><label className="collection-motion-toggle"><input type="checkbox" checked={animated} onChange={(e) => { setAnimated(e.target.checked); saveSession("opp:collection-motion", e.target.checked); }} />动态背景</label></header>
@@ -98,14 +95,13 @@ export function CollectionExplorer({ folders, loading, failed, toolbar, onRetry,
     <div className="collection-search"><Search size={20} /><input aria-label="搜索全部收藏" placeholder="搜索全部收藏 · 曲名、图位、标签、评论中的只言片语…" value={search} onChange={(e) => update((next) => { if (e.target.value) next.set("q", e.target.value); else next.delete("q"); next.delete("resultsPage"); }, true)} />{search && <button aria-label="清空搜索" onClick={() => update((next) => { next.delete("q"); next.delete("resultsPage"); }, true)}><X size={18} /></button>}<span>全部收藏</span></div>
     <PoolImportStatus />
     <div className="collection-browser-toolbar"><nav aria-label="收藏夹路径"><button onClick={() => openFolder(null)}><Grid2X2 size={16} />全部收藏</button>{folderId && <><ChevronRight size={15} /><button onClick={() => openFolder(folderId)}>{folder?.name ?? "收藏夹"}</button></>}{inResults && <><ChevronRight size={15} /><span>搜索结果</span></>}</nav><div>
-      {inGridView && <select aria-label="收藏夹来源" value={sourceFilter} onChange={(e) => { const next = e.target.value as typeof sourceFilter; setSourceFilter(next); saveSession("opp:collection-source-filter", next); }}><option value="all">全部来源</option><option value="stable">osu!stable</option><option value="lazer">osu!lazer</option></select>}
       <select aria-label="成绩玩家" value={player ?? ""} onChange={(e) => { setPlayerChoice(e.target.value); saveSession("opp:collection-player", e.target.value); }}><option value="">选择成绩玩家</option>{status.data?.players.map((name) => <option key={name} value={name}>{name || "未命名玩家"}</option>)}</select>
       <button disabled={status.isFetching || busy} onClick={() => void refreshScores()}>{status.isFetching ? "读取成绩…" : "刷新成绩"}</button>
       {(folderId || inResults) && <select aria-label="谱面排序" value={sort} onChange={(e) => update((next) => { next.set("sort", e.target.value); next.delete("page"); next.delete("resultsPage"); }, true)}><option value="auto">图位 / 收藏顺序</option><option value="order">收藏顺序</option><option value="title">曲名</option><option value="stars">星数</option></select>}
     </div></div>
     {status.data?.errors.map((error) => <p className="collection-inline-notice" key={error}>{error}；已保留上次读取结果。</p>)}
     {status.isError && <p className="collection-inline-notice">本地成绩读取失败，可点击刷新成绩重试。</p>}
-    {folder && !inResults && <div className="collection-folder-heading"><div><button aria-label="返回全部收藏" onClick={() => openFolder(null)}><ArrowLeft size={18} /></button><FolderOpen size={25} /><h2>{folder.name}</h2><small>{folder.entry_count} 个难度</small></div><div>
+    {folder && !inResults && <div className="collection-folder-heading"><div><button aria-label="返回全部收藏" onClick={() => openFolder(null)}><ArrowLeft size={18} /></button><FolderOpen size={25} /><h2>{folder.name}</h2><small>{folder.entry_count} 个难度</small><CollectionPresenceBadges presence={folder.client_presence} /></div><div>
       <button disabled={busy} onClick={() => void run(async () => { const code = await desktopApi.exportCollectionShare(folder.id, folder.creator); await navigator.clipboard.writeText(code); onNotice("分享码已复制"); })}>导出分享码</button>
       <button disabled={busy || folder.read_only} onClick={() => setRename(folder.name)}>重命名</button>
       {!query.data?.pool && <button disabled={busy || folder.read_only} onClick={() => void run(() => onDownload(folder.id))}>补齐谱面</button>}
@@ -113,8 +109,7 @@ export function CollectionExplorer({ folders, loading, failed, toolbar, onRetry,
     </div></div>}
     {folder && !inResults && query.data?.pool && <CollectionPoolActions key={folder.id} folder={folder} pool={query.data.pool} onImportStable={() => onDownload(folder.id)} />}
     {loading ? <p className="collection-empty" role="status">正在读取收藏夹…</p> : failed ? <button onClick={onRetry}>读取收藏夹失败，点击重试</button> : !folderId && !inResults && !folders.length ? <div className="collection-empty"><FolderOpen size={42} /><h2>还没有收藏夹</h2><p>新建收藏夹，或从游戏和分享码导入你的曲包。</p></div> : null}
-    {(!folderId || inResults) && visibleFolders.length > 0 && <div className="collection-folder-grid">{visibleFolders.map((f) => <CollectionFolderTile folder={f} key={f.id} onOpen={() => openFolder(f.id)} />)}</div>}
-    {inGridView && sourceFilter !== "all" && !visibleFolders.length && folders.length > 0 && <p className="collection-empty">该来源下暂无收藏夹。</p>}
+    {(!folderId || inResults) && shownFolders.length > 0 && <div className="collection-folder-grid">{shownFolders.map((f) => <CollectionFolderTile folder={f} key={f.id} onOpen={() => openFolder(f.id)} />)}</div>}
     {(folderId || inResults) && <>
       {query.isError ? <button onClick={() => void query.refetch()}>读取谱面失败，点击重试</button> : query.isLoading || search !== debounced ? <p className="collection-empty" role="status">正在查找谱面…</p> : query.data?.items.length ? <div className="collection-rows">{query.data.items.map((row) => <CollectionBeatmapRow key={row.key} row={row} search={search} onOpen={() => { const path = localCollectionRoute(row); if (path) go(path, row); else if (row.entry.beatmap_id) go(`/online/beatmaps?beatmap=${row.entry.beatmap_id}`, row); else { setRecord(row); } }} onRecord={() => setRecord(row)} onDetail={() => setDetail(row)} onNavigate={(path) => go(path, row)} onChanged={onChanged} onDownload={onDownload} onNotice={onNotice} />)}</div> : <p className="collection-empty">{inResults ? "没有匹配内容，试试更短的词句。" : "收藏夹中还没有谱面。"}</p>}
       {!!query.data?.total && <nav className="collection-pagination" aria-label="谱面分页"><span>{query.data.offset + 1}–{Math.min(query.data.offset + 50, query.data.total)} / {query.data.total}</span><div><button disabled={query.data.offset === 0} onClick={() => update((next) => next.set(pageParam, String(Math.max(0, query.data!.offset / 50 - 1))))}>上一页</button><button disabled={query.data.offset + 50 >= query.data.total} onClick={() => update((next) => next.set(pageParam, String(query.data!.offset / 50 + 1)))}>下一页</button></div></nav>}

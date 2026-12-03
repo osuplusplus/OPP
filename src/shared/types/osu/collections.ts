@@ -272,9 +272,13 @@ export interface CollectionDeleteResult {
   written_folders: number;
 }
 
+export type CollectionPresence = "present" | "different" | "missing" | "pending" | "unchecked" | "unavailable";
+export interface CollectionClientPresence { stable: CollectionPresence; lazer: CollectionPresence }
+
 export interface CollectionFolderSummary {
   id: string; name: string; creator: string; source: CollectionSource;
   read_only: boolean; pending_write: boolean; stable_sync?: boolean; entry_count: number; missing_count: number; beatmapset_count: number; revision: number;
+  client_presence?: CollectionClientPresence;
 }
 export interface CollectionSummaries { folders: CollectionFolderSummary[]; sources: CollectionSourceStatus[] }
 export interface CollectionEntryPage { items: CollectionEntry[]; total: number; offset: number; limit: number; revision: number }

@@ -51,6 +51,9 @@ pub(super) struct CollectionFile {
     /// 最近一次与外部来源同步的时间（RFC 3339）。
     #[serde(default)]
     pub(super) refreshed_at: Option<String>,
+    /// 当前 lazer 镜像对应的 Realm 路径。旧库缺失时需重新读取才能确认其他卡片的状态。
+    #[serde(default)]
+    pub(super) lazer_snapshot_path: Option<PathBuf>,
     /// 谱面 MD5 → 是否已安装的缓存；条目绑定 stable 扫描时间。
     #[serde(default)]
     pub(super) local_presence_cache: HashMap<String, LocalPresenceCacheEntry>,
@@ -199,6 +202,7 @@ impl CollectionService {
             stable_fingerprint: file.stable_fingerprint.clone(),
             stable_version: file.stable_version,
             refreshed_at: file.refreshed_at.clone(),
+            lazer_snapshot_path: file.lazer_snapshot_path.clone(),
             pending_stable_deletions: file.pending_stable_deletions.clone(),
             ..Default::default()
         };

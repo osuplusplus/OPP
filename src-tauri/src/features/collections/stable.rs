@@ -191,7 +191,7 @@ pub(super) fn encode_stable_db(db: &StableDb) -> CommandResult<Vec<u8>> {
 }
 
 /// 定位 osu!stable 安装目录下的 `collection.db`；目录未配置时报来源不可用。
-fn stable_path(state: &AppState) -> CommandResult<PathBuf> {
+pub(super) fn stable_path(state: &AppState) -> CommandResult<PathBuf> {
     let source = state.local_analysis.source_status(LocalClient::Stable)?;
     let root = source.install_root.ok_or_else(|| {
         CommandError::new("COLLECTION_SOURCE_UNAVAILABLE", "未配置 osu!stable 目录")
