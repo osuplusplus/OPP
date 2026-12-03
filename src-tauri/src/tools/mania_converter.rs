@@ -1,6 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::{CommandError, CommandResult};
+use crate::infrastructure::logging::{LogSpan, finish_span, global};
+
+use super::mania_lanes::{self, ManiaLaneChart};
 
 use super::models::{ManiaConversionItem, ManiaConversionResult};
 
@@ -62,6 +65,55 @@ pub async fn convert_mania_beatmaps(paths: Vec<String>) -> CommandResult<ManiaCo
     .await
     .map_err(|error| CommandError::new("CONVERSION_TASK_FAILED", error.to_string()))?;
     Ok(ManiaConversionResult { items })
+}
+
+fn read_mania_chart(path: &Path, span: Option<&LogSpan>) -> CommandResult<String> {
+    let result = mania_lanes::read_chart(path);
+    if let Some(span) = span {
+        span.fs_op("read", path, &result);
+    }
+    result.map_err(|error| CommandError::from_error("MANIA_CHART_READ_FAILED", error))
+}
+
+#[tauri::command]
+pub async fn inspect_mania_lanes(path: String) -> CommandResult<ManiaLaneChart> {
+    crate::infrastructure::tasks::blocking_io("inspect_mania_lanes", move || {
+        let span = global().map(|logger| logger.operation("tools", "inspect_mania_lanes"));
+        let result = read_mania_chart(Path::new(&path), span.as_ref()).and_then(|source| {
+            mania_lanes::inspect(&source)
+                .map_err(|error| CommandError::new("MANIA_CHART_INVALID", error))
+        });
+        finish_span(span, result)
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn reduce_mania_lanes(path: String, keep: Vec<usize>) -> CommandResult<String> {
+    crate::infrastructure::tasks::blocking_io("reduce_mania_lanes", move || {
+        let span = global().map(|logger| logger.operation("tools", "reduce_mania_lanes"));
+        let path = Path::new(&path);
+        let result = (|| {
+            let source = read_mania_chart(path, span.as_ref())?;
+            let (contents, suffix) = mania_lanes::reduce(&source, &keep)
+                .map_err(|error| CommandError::new("MANIA_CHART_INVALID", error))?;
+            let output = mania_lanes::write_copy(path, &contents, &suffix);
+            if let Some(span) = &span {
+                span.fs_op("write_copy", path, &output);
+            }
+            output
+                .map(|path| path.to_string_lossy().into_owned())
+                .map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::AlreadyExists {
+                        CommandError::new("MANIA_OUTPUT_EXISTS", "相同删轨方案的谱面已存在，未覆盖")
+                    } else {
+                        CommandError::from_error("MANIA_CHART_WRITE_FAILED", error)
+                    }
+                })
+        })();
+        finish_span(span, result)
+    })
+    .await?
 }
 
 #[cfg(test)]

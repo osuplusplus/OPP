@@ -677,6 +677,12 @@ export interface ManiaConversionItem {
 
 export interface ManiaConversionResult { items: ManiaConversionItem[]; }
 
+export interface ManiaLaneChart {
+  key_count: number;
+  note_counts: number[];
+  difficulty: string;
+}
+
 export interface GameMediaItem {
   client: OsuClient;
   path: string;
