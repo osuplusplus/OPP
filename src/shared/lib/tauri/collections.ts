@@ -1,4 +1,4 @@
-import type { CollectionArtwork, CollectionBackupStatus, CollectionBrowsePage, CollectionBrowseQuery, CollectionCandidate, CollectionDeleteResult, CollectionDownloadItem, CollectionEntryPage, CollectionFolder, CollectionInstallResult, CollectionPersonalRecord, CollectionRefreshPreview, CollectionSharePreview, CollectionSnapshot, CollectionSummaries, CollectionSyncStatus, CollectionTaskProgress, CollectionWriteResult, LocalScoreRecord, LocalScoreStatus, OsuClient } from "../../types/osu";
+import type { CollectionArtwork, CollectionBackupStatus, CollectionBrowsePage, CollectionBrowseQuery, CollectionCandidate, CollectionDeleteResult, CollectionDownloadItem, CollectionEntryPage, CollectionFolder, CollectionInstallResult, CollectionPersonalRecord, CollectionRefreshPreview, CollectionSharePreview, CollectionSnapshot, CollectionSummaries, CollectionSyncStatus, CollectionTaskProgress, CollectionWriteResult, LazerExportResult, LocalScoreRecord, LocalScoreStatus, OsuClient, Ruleset } from "../../types/osu";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { call, isTauri } from "./invoke";
 
@@ -45,7 +45,24 @@ export const collectionsApi = {
 
   removeCollectionEntry: (folderId: string, entryId: string) => call<void>("remove_collection_entry", { folderId, entryId }),
 
-  writeStableCollections: () => call<CollectionWriteResult>("write_stable_collections"),
+  writeStableCollections: (options?: { rebuildOsuDb?: boolean; launchStable?: boolean }) =>
+    call<CollectionWriteResult>("write_stable_collections", {
+      rebuildOsuDb: options?.rebuildOsuDb,
+      launchStable: options?.launchStable,
+    }),
+
+  exportLazerBundle: (
+    directory: string,
+    folderIds: string[],
+    archivePaths?: string[],
+    deleteArchives?: boolean,
+  ) =>
+    call<LazerExportResult>("export_lazer_bundle", {
+      directory,
+      folderIds,
+      archivePaths,
+      deleteArchives,
+    }),
 
   getCollectionBackupStatus: (client: OsuClient) => call<CollectionBackupStatus>("get_collection_backup_status", { client }),
 
@@ -61,14 +78,15 @@ export const collectionsApi = {
 
   importCollectionArchive: (path: string) => call<CollectionFolder>("import_collection_archive", { path }),
 
-  getCollectionDownloadItems: (folderIds: string[]) => call<CollectionDownloadItem[]>("get_collection_download_items", { folderIds }),
+  getCollectionDownloadItems: (folderIds: string[], rulesets?: Ruleset[]) =>
+    call<CollectionDownloadItem[]>("get_collection_download_items", { folderIds, rulesets }),
 
   beginCollectionTask: () => call<void>("begin_collection_task"),
 
   cancelCollectionTask: () => call<void>("cancel_collection_task"),
 
-  installCollectionDownloads: (folderIds: string[], archivePaths: string[]) =>
-    call<CollectionInstallResult>("install_collection_downloads", { folderIds, archivePaths }),
+  installCollectionDownloads: (folderIds: string[], archivePaths: string[], deleteArchives?: boolean) =>
+    call<CollectionInstallResult>("install_collection_downloads", { folderIds, archivePaths, deleteArchives }),
 
   onCollectionTaskProgress: async (
     handler: (progress: CollectionTaskProgress) => void,

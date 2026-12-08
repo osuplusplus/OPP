@@ -83,28 +83,44 @@ export function OnboardingTour({
   }, []);
 
   useLayoutEffect(() => {
-    let frame = 0;
-    let settleTimer = 0;
     const restoreExpandedState = expandForStep(step);
 
-    const updatePosition = () => {
-      const target = findStepTarget(step);
+    const target = findStepTarget(step);
+    target?.scrollIntoView({
+      block: "nearest",
+      behavior: reduceMotion ? "auto" : "smooth",
+    });
+
+    /*
+     * 每帧同步定位：滚动、窗口 resize、失焦恢复、全屏切换等任何布局变化
+     * 都会在下一帧（≤16ms）被纠正。之前的事件驱动方案（scroll/resize 监听
+     * + left/top 过渡动画）在连续滚动时永远滞后于实际位置，表现为引导浮层偏移。
+     * 值没有变化时跳过 setState，静止时零开销。
+     */
+    let frame = 0;
+    let lastKey = "";
+    const syncPosition = () => {
+      const current = findStepTarget(step);
       const panel = panelRef.current;
       const panelWidth = panel?.offsetWidth ?? Math.min(400, window.innerWidth - 32);
       const panelHeight = panel?.offsetHeight ?? 280;
       const margin = 16;
       const gap = 18;
 
-      if (!target) {
-        setTargetBox(null);
-        setPanelPosition({
-          left: Math.max(margin, (window.innerWidth - panelWidth) / 2),
-          top: Math.max(margin, (window.innerHeight - panelHeight) / 2),
-        });
+      if (!current) {
+        const key = `center:${window.innerWidth}x${window.innerHeight}:${panelWidth}x${panelHeight}`;
+        if (key !== lastKey) {
+          lastKey = key;
+          setTargetBox(null);
+          setPanelPosition({
+            left: Math.max(margin, (window.innerWidth - panelWidth) / 2),
+            top: Math.max(margin, (window.innerHeight - panelHeight) / 2),
+          });
+        }
         return;
       }
 
-      const rect = target.getBoundingClientRect();
+      const rect = current.getBoundingClientRect();
       const padding = 6;
       const box = {
         left: clamp(rect.left - padding, 4, window.innerWidth - 5),
@@ -114,7 +130,6 @@ export function OnboardingTour({
       };
       box.width = Math.max(1, Math.min(window.innerWidth - box.left - 4, rect.width + padding * 2));
       box.height = Math.max(1, Math.min(window.innerHeight - box.top - 4, rect.height + padding * 2));
-      setTargetBox(box);
 
       const spaceRight = window.innerWidth - (box.left + box.width);
       const spaceLeft = box.left;
@@ -133,23 +148,21 @@ export function OnboardingTour({
           : Math.max(margin, above);
         left = clamp(box.left + box.width / 2 - panelWidth / 2, margin, window.innerWidth - panelWidth - margin);
       }
-      setPanelPosition({ left, top });
+
+      const key = `${box.left},${box.top},${box.width},${box.height},${left},${top}`;
+      if (key !== lastKey) {
+        lastKey = key;
+        setTargetBox(box);
+        setPanelPosition({ left, top });
+      }
     };
 
-    const target = findStepTarget(step);
-    target?.scrollIntoView({
-      block: "nearest",
-      behavior: reduceMotion ? "auto" : "smooth",
+    frame = window.requestAnimationFrame(function tick() {
+      syncPosition();
+      frame = window.requestAnimationFrame(tick);
     });
-    frame = window.requestAnimationFrame(updatePosition);
-    settleTimer = window.setTimeout(updatePosition, reduceMotion ? 0 : 260);
-    window.addEventListener("resize", updatePosition);
-    document.addEventListener("scroll", updatePosition, true);
     return () => {
       window.cancelAnimationFrame(frame);
-      window.clearTimeout(settleTimer);
-      window.removeEventListener("resize", updatePosition);
-      document.removeEventListener("scroll", updatePosition, true);
       restoreExpandedState();
     };
   }, [reduceMotion, step]);
@@ -186,7 +199,15 @@ export function OnboardingTour({
   const goNext = () => finalStep ? onClose() : setStepIndex((value) => value + 1);
 
   return (
-    <div className="fixed inset-0 z-[260]" data-testid="onboarding-tour">
+    <div
+      className="fixed inset-0 z-[260]"
+      data-testid="onboarding-tour"
+      onMouseDown={(event) => {
+        // 中键默认行为是自动滚动（autoscroll），会让引导下的页面滚走。
+        // 定位每帧同步后位置不会错，但滚动本身对引导毫无意义，直接屏蔽。
+        if (event.button === 1) event.preventDefault();
+      }}
+    >
       <div aria-hidden="true" className={`absolute inset-0 ${targetBox ? "" : "bg-black/65"}`} />
       {targetBox ? (
         <div
@@ -196,9 +217,6 @@ export function OnboardingTour({
             height: targetBox.height,
             left: targetBox.left,
             top: targetBox.top,
-            transition: reduceMotion
-              ? "none"
-              : "left 180ms var(--ease-out), top 180ms var(--ease-out), width 180ms var(--ease-out), height 180ms var(--ease-out)",
             width: targetBox.width,
           }}
         />
@@ -214,7 +232,7 @@ export function OnboardingTour({
           left: panelPosition?.left ?? 16,
           opacity: panelPosition ? 1 : 0,
           top: panelPosition?.top ?? 16,
-          transition: reduceMotion ? "none" : "left 180ms var(--ease-out), top 180ms var(--ease-out), opacity 120ms ease",
+          transition: "opacity 120ms ease",
         }}
         tabIndex={-1}
       >

@@ -17,20 +17,21 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
 
-use super::lazer;
-use super::{CollectionBackupStatus, CollectionWriteResult};
+use super::{CollectionBackupStatus, CollectionWriteResult, LazerExportResult};
 use super::{
     CollectionCandidate, CollectionDeleteResult, CollectionEntry, CollectionFolder,
     CollectionRefreshItem, CollectionRefreshPreview, CollectionSnapshot, CollectionSource,
     CollectionSourceStatus, CollectionSyncStatus, service::CollectionService,
     task::ensure_collection_task_active,
 };
+use super::{downloads, lazer};
 use crate::{
     error::{CommandError, CommandResult},
     features::{
         game_session::get_game_status,
         local_analysis::{LocalBeatmapSummary, LocalClient},
     },
+    infrastructure::logging::global as logger_global,
     state::AppState,
 };
 
@@ -985,27 +986,277 @@ pub(super) fn write_stable_db(state: &AppState) -> CommandResult<CollectionWrite
     })
 }
 
+/// 安全备份并移走 `<stable_root>/osu!.db`（备份为 `osu!.db.opp-bak`），
+/// 迫使 osu!stable 下次启动时执行一次完整全量 `Songs/` 重建扫描，避免程序直接解压的
+/// 新曲包目录出现「扫入 folderCount 但不入 beatmapCount 导致收藏夹判空」（缺陷 B）。
+/// 仅在本次确有新曲包解压进 `Songs/` 且游戏未运行时调用；不影响分数库 `scores.db`。
+pub(super) fn stage_osu_db_for_rebuild(stable_root: &Path) -> CommandResult<bool> {
+    let db_path = stable_root.join("osu!.db");
+    if !db_path.is_file() {
+        return Ok(false);
+    }
+    let backup_path = stable_root.join("osu!.db.opp-bak");
+    if backup_path.exists() {
+        fs::remove_file(&backup_path)?;
+    }
+    fs::rename(&db_path, &backup_path)?;
+    Ok(true)
+}
+
 /// Tauri 命令：把参与 stable 同步的收藏夹写回 `collection.db`。
 /// 前置校验：游戏运行中拒绝；其余逻辑见 `write_stable_db`。
+/// 可选参数：
+/// - `rebuild_osu_db`：本次新解压曲包进 `Songs/` 后置为 `true`，备份移走 `osu!.db` 触发全量入库；
+/// - `launch_stable`：写回完成后自动启动 osu!stable 完成入库与加载。
 #[tauri::command(async)]
 pub fn write_stable_collections(
+    rebuild_osu_db: Option<bool>,
+    launch_stable: Option<bool>,
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> CommandResult<CollectionWriteResult> {
     ensure_collection_task_active(&state)?;
-    let written = write_stable_for_download(&state)?;
+    let written = write_stable_for_download(
+        &state,
+        rebuild_osu_db.unwrap_or(false),
+        launch_stable.unwrap_or(false),
+    )?;
     crate::features::online_beatmaps::complete_deferred_writes(&app, written.written_folders);
     Ok(written)
 }
 
-pub(crate) fn write_stable_for_download(state: &AppState) -> CommandResult<CollectionWriteResult> {
+pub(crate) fn write_stable_for_download(
+    state: &AppState,
+    rebuild_osu_db: bool,
+    launch_stable: bool,
+) -> CommandResult<CollectionWriteResult> {
+    let mut span =
+        logger_global().map(|logger| logger.operation("collections", "write_stable_collections"));
     if stable_game_running(state)? {
         return Err(CommandError::new(
             "GAME_RUNNING",
             "请关闭 osu!stable 后再写回收藏夹",
         ));
     }
-    write_stable_db(state)
+    let path = stable_path(state)?;
+    let stable_root = path.parent().map(Path::to_path_buf);
+    let result = write_stable_db(state)?;
+
+    let mut rebuilt = false;
+    if rebuild_osu_db && let Some(root) = stable_root.as_deref() {
+        rebuilt = stage_osu_db_for_rebuild(root)?;
+    }
+
+    let mut launched = false;
+    if launch_stable
+        && let Some(root) = stable_root.as_deref()
+        && let Some(exe) =
+            crate::features::game_session::executable(LocalClient::Stable, &root.to_string_lossy())
+    {
+        let mut command = std::process::Command::new(&exe);
+        command.current_dir(root);
+        match command.spawn() {
+            Ok(_) => launched = true,
+            Err(error) => {
+                if let Some(ref s) = span {
+                    s.warn(
+                        format!("写回成功但自动启动 osu!stable 失败：{error}"),
+                        Some(serde_json::json!({ "executable": exe.display().to_string() })),
+                    );
+                }
+            }
+        }
+    }
+
+    if let Some(ref mut s) = span {
+        s.finish_ok(Some(serde_json::json!({
+            "written_folders": result.written_folders,
+            "skipped_entries": result.skipped_entries,
+            "rebuilt_osu_db": rebuilt,
+            "launched_stable": launched,
+        })));
+    }
+    Ok(result)
+}
+
+/// 写出 lazer 设置导向需要的三个文件：`collection.db` 与两个空 cfg。
+///
+/// lazer 用「目录里有没有配置文件」判断这是不是一个 osu! 安装目录；社区实现
+/// 分别用过 `osu!.import.cfg` 与 `osu!.user.cfg`，两个都写，覆盖两种检查。
+pub(super) fn write_lazer_import_files(db: &StableDb, target: &Path) -> CommandResult<()> {
+    fs::write(target.join("collection.db"), encode_stable_db(db)?)?;
+    fs::write(target.join("osu!.import.cfg"), b"")?;
+    fs::write(target.join("osu!.user.cfg"), b"")?;
+    Ok(())
+}
+
+/// 校验并归一化导出目录：空值或真实 osu! 游戏安装目录均直接拒绝，防止覆盖游戏本体数据。
+pub(super) fn resolve_lazer_export_dir(directory: &str) -> CommandResult<PathBuf> {
+    let trimmed = directory.trim();
+    if trimmed.is_empty() {
+        return Err(CommandError::new("INVALID_DIRECTORY", "请选择一个导出目录"));
+    }
+    let path = PathBuf::from(trimmed);
+    if path.join("osu!.exe").is_file() || path.join("client.realm").is_file() {
+        return Err(CommandError::new(
+            "INVALID_DIRECTORY",
+            "请不要直接选择 osu! 安装目录作为导出目录，请新建或选择一个空文件夹。",
+        ));
+    }
+    Ok(path)
+}
+
+/// 只保留 `folder_ids` 指定的收藏夹，构造待导出的 `StableDb` 并取出全部校验和。
+///
+/// 导出给 lazer 生成的是独立离线导入包，不触碰 osu!stable 的同步状态，因此按用户
+/// 显式勾选的 `folder_ids` 原样写入，不因 `stable_sync == false`（赛事图池）或
+/// `source == Lazer`（跨机打包迁移）而静默丢弃收藏夹。
+pub(super) fn selected_stable_db(
+    file: &super::service::CollectionFile,
+    folder_ids: &[String],
+) -> (StableDb, usize, BTreeSet<String>) {
+    let wanted = folder_ids
+        .iter()
+        .map(String::as_str)
+        .collect::<HashSet<_>>();
+    let (db, skipped_entries) = folders_to_stable_db(
+        file.stable_version.unwrap_or(20200101),
+        file.folders
+            .iter()
+            .filter(|folder| wanted.contains(folder.id.as_str())),
+    );
+    let checksums = db
+        .folders
+        .iter()
+        .flat_map(|collection| collection.checksums.iter().cloned())
+        .collect::<BTreeSet<_>>();
+    (db, skipped_entries, checksums)
+}
+
+/// 递归复制目录内容到目标位置；同名文件直接覆盖。
+pub(super) fn copy_directory(source: &Path, target: &Path) -> CommandResult<()> {
+    fs::create_dir_all(target)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let destination = target.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_directory(&entry.path(), &destination)?;
+        } else {
+            fs::copy(entry.path(), &destination)?;
+        }
+    }
+    Ok(())
+}
+
+/// Tauri 命令：把所选收藏夹连同谱面一起导出成 lazer 设置向导可导入的目录。
+///
+/// 目录结构对齐一个 stable 安装：`collection.db` + 空的 `osu!.import.cfg` /
+/// `osu!.user.cfg` + `Songs/<谱面集目录>/`。lazer 的「从之前的 osu! 安装导入」
+/// 会先导入 `Songs` 里的谱面、再按名称合并 `collection.db`，所以用户只需走一次
+/// 设置向导，不需要为谱面单独操作。
+///
+/// 谱面来源支持两路汇合：
+/// 1. 本次导出前刚下载的 `.osz` 曲包（`archive_paths`）：校验后直接解压进 `<导出目录>/Songs/`，
+///    同时把 `.osu` 的精确 MD5 回填到所选收藏夹（不依赖本地安装 osu!stable）；
+/// 2. OPP 本地索引里按 MD5 命中的已有谱面：整目录复制进 `<导出目录>/Songs/`。
+/// 两路都找不到的难度计入 `missing_maps` 由界面提示。
+#[tauri::command]
+pub async fn export_lazer_bundle(
+    directory: String,
+    folder_ids: Vec<String>,
+    archive_paths: Option<Vec<String>>,
+    delete_archives: Option<bool>,
+    app: AppHandle,
+) -> CommandResult<LazerExportResult> {
+    crate::infrastructure::tasks::blocking_io("export_lazer_bundle", move || {
+        let mut span =
+            logger_global().map(|logger| logger.operation("collections", "export_lazer_bundle"));
+        let target = resolve_lazer_export_dir(&directory)?;
+        fs::create_dir_all(&target)?;
+        let songs_root = target.join("Songs");
+        let state = app.state::<AppState>();
+
+        let archives = archive_paths.unwrap_or_default();
+        let should_delete = delete_archives.unwrap_or(true);
+        let extracted =
+            downloads::extract_archives_for_bundle(&songs_root, &archives, should_delete)?;
+        if !extracted.downloaded.is_empty() || !extracted.legacy_maps.is_empty() {
+            let selected = folder_ids.iter().cloned().collect::<HashSet<_>>();
+            state.collections.update(|file| {
+                downloads::apply_downloaded_maps(
+                    file,
+                    &selected,
+                    &extracted.downloaded,
+                    &extracted.legacy_maps,
+                    false,
+                );
+                Ok(())
+            })?;
+        }
+
+        let (db, skipped_entries, checksums) = {
+            let file = state
+                .collections
+                .value
+                .lock()
+                .map_err(|_| CommandError::new("COLLECTION_STATE_ERROR", "收藏夹状态不可用"))?;
+            selected_stable_db(&file, &folder_ids)
+        };
+        write_lazer_import_files(&db, &target)?;
+
+        // 已经随 archive_paths 解压进导出目录的难度无需再从本地索引复制；
+        // 未配置 Stable 索引的纯 lazer 用户查本地索引失败时退回空表，不阻断导出。
+        let remaining_checksums = checksums
+            .iter()
+            .filter(|checksum| !extracted.extracted_checksums.contains(checksum.as_str()))
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        let paths = if remaining_checksums.is_empty() {
+            std::collections::BTreeMap::new()
+        } else {
+            state
+                .local_analysis
+                .beatmap_paths_by_md5(LocalClient::Stable, &remaining_checksums)
+                .unwrap_or_default()
+        };
+        let missing_maps = remaining_checksums.len().saturating_sub(paths.len());
+        // 同一谱面集的所有难度共用一个目录，按父目录去重后整目录复制。
+        let mut sets = BTreeSet::<PathBuf>::new();
+        for path in paths.values() {
+            if let Some(parent) = Path::new(path).parent() {
+                sets.insert(parent.to_path_buf());
+            }
+        }
+        let mut copied_sets = extracted.extracted_sets;
+        for source in &sets {
+            let Some(name) = source.file_name() else {
+                continue;
+            };
+            let destination = songs_root.join(name);
+            if destination.exists() || copy_directory(source, &destination).is_ok() {
+                copied_sets += 1;
+            }
+        }
+        let result = LazerExportResult {
+            written_folders: db.folders.len(),
+            skipped_entries,
+            copied_sets,
+            missing_maps,
+            directory: target.display().to_string(),
+        };
+        if let Some(ref mut s) = span {
+            s.finish_ok(Some(serde_json::json!({
+                "written_folders": result.written_folders,
+                "copied_sets": result.copied_sets,
+                "extracted_sets": extracted.extracted_sets,
+                "deleted_archives": extracted.deleted_archives,
+                "missing_maps": result.missing_maps,
+                "skipped_entries": result.skipped_entries,
+            })));
+        }
+        Ok(result)
+    })
+    .await?
 }
 
 /// Tauri 命令：让指定收藏夹开始参与 `collection.db` 写回。
@@ -1018,19 +1269,29 @@ pub async fn enable_collection_stable_sync(folder_id: String, app: AppHandle) ->
     .await?
 }
 
-/// 从内部状态构造待写回的 `StableDb`：空校验和的条目跳过并计数，版本号沿用解析值。
-/// 同名文件夹合并为单个收藏夹：osu! 按名称索引收藏夹，collection.db 中出现
-/// 重复名称时游戏会在该条目处中断加载，此项及其后的收藏夹全部丢失；
-/// 合并时成员按校验和取并集，保留首次出现顺序。
+/// 从内部状态构造待写回 osu!stable 的 `StableDb`：仅包含参与 Stable 同步的文件夹，
+/// 空校验和的条目跳过并计数，版本号沿用解析值。
 pub(super) fn stable_db_for_write(file: &super::service::CollectionFile) -> (StableDb, usize) {
+    folders_to_stable_db(
+        file.stable_version.unwrap_or(20200101),
+        file.folders
+            .iter()
+            .filter(|folder| folder.participates_in_stable()),
+    )
+}
+
+/// 将指定收藏夹集合编码为 `StableDb`：空校验和的条目跳过并计数；
+/// 同名文件夹合并为单个收藏夹（osu! 按名称索引收藏夹，collection.db 中出现
+/// 重复名称时游戏会在该条目处中断加载，此项及其后的收藏夹全部丢失；
+/// 合并时成员按校验和取并集，保留首次出现顺序）。
+fn folders_to_stable_db<'a>(
+    version: i32,
+    folders: impl Iterator<Item = &'a CollectionFolder>,
+) -> (StableDb, usize) {
     let mut skipped_entries = 0usize;
     let mut merged: Vec<(StableCollection, HashSet<String>)> = Vec::new();
     let mut index_by_name: HashMap<&str, usize> = HashMap::new();
-    for folder in file
-        .folders
-        .iter()
-        .filter(|folder| folder.participates_in_stable())
-    {
+    for folder in folders {
         let index = *index_by_name
             .entry(folder.name.as_str())
             .or_insert_with(|| {
@@ -1063,9 +1324,6 @@ pub(super) fn stable_db_for_write(file: &super::service::CollectionFile) -> (Sta
         .into_iter()
         .map(|(collection, _)| collection)
         .collect::<Vec<_>>();
-    let db = StableDb {
-        version: file.stable_version.unwrap_or(20200101),
-        folders,
-    };
+    let db = StableDb { version, folders };
     (db, skipped_entries)
 }

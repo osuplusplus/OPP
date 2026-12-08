@@ -1,0 +1,1005 @@
+/*
+ * 歌单导入页（普通路由，渲染在 AppShell 内容框内）。
+ * 页面之前是独立对话框，现在与其他功能页同一形态：标题用 PageHeader，
+ * 内边距与滚动由内容框（theme-content-frame p-7）负责。
+ * 控件基线原先来自 .online-dialog 的全局规则，这里自带一份，避免依赖加载顺序。
+ */
+.playlist-import-page {
+  --online-line: #ebeff633;
+}
+
+/* ---- 控件基线：用 :where() 保持零附加特异性，避免压过 .pl-status-scope / .pl-summary / .pl-star-presets 的选中高亮 ---- */
+
+.playlist-import-page :where(button:not([data-slot="button"]):not(.import-ruleset-chip)) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 6px 10px;
+  border: 1px solid var(--online-line);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.playlist-import-page :where(button:not([data-slot="button"]):not(.import-ruleset-chip)):hover:not(:disabled) {
+  background: #b5d7ff16;
+  border-color: var(--theme-primary-light);
+}
+
+.playlist-import-page :where(button:not([data-slot="button"]):not(.import-ruleset-chip)):disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.playlist-import-page :is(button:not([data-slot="button"]), input, select, textarea):focus-visible {
+  outline: 2px solid var(--theme-primary-light);
+  outline-offset: 2px;
+}
+
+.playlist-import-page :where(button:not([data-slot="button"]):not(.import-ruleset-chip)) svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.playlist-import-page select {
+  color: inherit;
+  background: var(--surface-panel, #151d2a);
+  border: 1px solid var(--online-line);
+  border-radius: 5px;
+  padding: 6px;
+  min-width: 0;
+  font: inherit;
+  font-size: 11px;
+}
+
+.playlist-import-page option {
+  color: #e6ecf4;
+  background: #17202d;
+}
+
+:root[data-theme-mode="light"] .playlist-import-page {
+  --online-line: #202a4040;
+}
+
+:root[data-theme-mode="light"] .playlist-import-page option {
+  color: var(--text, #17202d);
+  background: var(--surface-panel, #ffffff);
+}
+
+/* ---------------------------------------------------------------- 输入区 */
+
+.pl-input {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.pl-input > label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted, #aeb9c9);
+}
+
+.pl-input textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 84px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--online-line);
+  background: #ffffff08;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.pl-input textarea:focus-visible {
+  outline: 2px solid var(--theme-primary-light);
+  outline-offset: 2px;
+}
+
+.pl-input textarea::placeholder {
+  color: #8c99ab;
+}
+
+.pl-input-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pl-search-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--text-muted, #aeb9c9);
+}
+
+.pl-search-caption {
+  flex-shrink: 0;
+  font-weight: 600;
+}
+
+.pl-status-scope {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pl-status-scope button {
+  height: 28px;
+  min-height: 28px;
+  padding: 3px 10px;
+  gap: 5px;
+  border-radius: 7px;
+  font-size: 11px;
+  color: var(--text-muted, #aeb9c9);
+  opacity: 0.78;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+}
+
+.pl-status-scope button:hover:not(:disabled) {
+  opacity: 1;
+}
+
+.pl-status-scope button[data-active] {
+  opacity: 1;
+  border-color: var(--theme-primary, #67e8f9);
+  background: var(--theme-primary-muted, rgba(103, 232, 249, 0.14));
+  box-shadow: inset 0 0 0 1px var(--theme-primary-soft, rgba(103, 232, 249, 0.28));
+  color: var(--theme-primary-light, var(--text, #f5f3ee));
+  font-weight: 600;
+}
+
+.pl-status-scope button[data-active]:hover:not(:disabled) {
+  background: var(--theme-primary-soft, rgba(103, 232, 249, 0.26));
+  border-color: var(--theme-primary, #67e8f9);
+}
+
+.pl-status-scope button svg.pl-status-check {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  color: var(--theme-primary, #67e8f9);
+}
+
+:root[data-theme-mode="light"] .pl-status-scope button[data-active] {
+  color: var(--theme-primary, #2563eb);
+}
+
+.pl-fallback-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pl-fallback-toggle input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--theme-primary);
+}
+
+.pl-input-actions small {
+  font-size: 11px;
+  color: var(--text-muted, #aeb9c9);
+  line-height: 1.5;
+}
+
+/*
+ * 结果态折叠：textarea 让位给结果列表，输入区只留一行摘要 + 「重新解析」。
+ * rows 清空（点「清空」或新一轮解析把列表清掉）时自动回到完整输入态。
+ */
+.pl-input-collapsed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pl-input-collapsed > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-muted, #aeb9c9);
+}
+
+.pl-input-collapsed button {
+  min-height: 26px;
+  padding: 3px 10px;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+/* ------------------------------------------------------------ 歌单元信息 */
+
+.pl-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  font-size: 12px;
+  color: var(--text-muted, #aeb9c9);
+}
+
+.pl-meta progress,
+.pl-summary + * progress {
+  width: 120px;
+  height: 4px;
+  margin-left: 8px;
+  vertical-align: middle;
+  accent-color: var(--theme-primary);
+}
+
+/* 右侧信息（请求数 + 进度）整体靠右，避免与左侧歌单名混在一起。 */
+.pl-meta-right {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-left: auto;
+}
+
+/* ---------------------------------------------------------------- 汇总 */
+
+.pl-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  flex-shrink: 0;
+}
+
+.pl-summary button {
+  min-height: 26px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--online-line);
+  font-size: 11px;
+  color: var(--text-muted, #aeb9c9);
+  transition: border-color .15s ease, color .15s ease;
+}
+
+/* 当前正在查看的那一类：用背景区分，而不是只靠颜色，浅色主题下也能看清。 */
+.pl-summary button[data-active] {
+  background: #b5d7ff24;
+  border-color: var(--theme-primary-light, #7aa2f7);
+  color: var(--text, #f5f3ee);
+}
+
+.pl-summary button[data-tone="ok"] {
+  border-color: #6ee7b755;
+  color: #6ee7b7;
+}
+
+.pl-summary button[data-tone="warn"] {
+  border-color: #fbbf2455;
+  color: #fbbf24;
+}
+
+.pl-summary strong {
+  color: inherit;
+  font-weight: 650;
+}
+
+/* ---------------------------------------------------- 难度范围与批量操作 */
+
+.pl-batch {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  flex-shrink: 0;
+}
+
+/* 模式单选横排，与预设、「收下待定」共用一行，不再纵向叠四行。 */
+.pl-scope-modes {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.pl-scope-modes label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+/* 单选与数值框不走 .online-dialog button 的规则，尺寸要单独给。 */
+.pl-scope-modes input[type="radio"] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--theme-primary);
+  cursor: pointer;
+}
+
+/*
+ * 两条轨道并排一行；只在「仅星级范围」时渲染——mode=all 时它本来就是
+ * 禁用状态，占着位置没有意义，整块隐藏能把高度还给列表。
+ */
+.pl-tracks {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  flex-shrink: 0;
+}
+
+.pl-tracks .pl-star-track {
+  flex: 1;
+  min-width: 280px;
+}
+
+/* 一条轨道：名称 + 步进 + 滑块 + 步进 + 精确值。 */
+.pl-star-track {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pl-star-caption {
+  width: 46px;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-muted, #aeb9c9);
+  white-space: nowrap;
+}
+
+/*
+ * 步进按钮做成 28px 方形：与滑块同高，视觉上像滑块两端的「旋钮」，
+ * 而不是独立的小按钮。长按可连续步进，见组件里的 pointerdown 逻辑。
+ */
+.pl-star-step {
+  box-sizing: border-box;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: 7px;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--text-muted, #aeb9c9);
+}
+
+.pl-star-slider {
+  flex: 1;
+  min-width: 90px;
+  height: 28px;
+  margin: 0;
+  accent-color: var(--theme-primary-light);
+  cursor: pointer;
+}
+
+.pl-star-slider:disabled {
+  cursor: not-allowed;
+}
+
+/*
+ * 精确值输入与轨道同高（28px）：它与 28px 的步进旋钮并排，
+ * 尺寸跟着轨道走，而不是跟着面板其他行内控件走。
+ */
+.pl-star-value {
+  box-sizing: border-box;
+  width: 64px;
+  flex-shrink: 0;
+  height: 28px;
+  padding: 4px 6px;
+  border-radius: 7px;
+  border: 1px solid var(--online-line);
+  background: #ffffff08;
+  color: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.pl-star-value:focus-visible {
+  outline: 2px solid var(--theme-primary-light);
+  outline-offset: 2px;
+}
+
+.pl-star-value:disabled {
+  cursor: not-allowed;
+}
+
+/* 预设药丸与模式单选、「收下待定」同行，整体靠右。 */
+.pl-star-presets {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.pl-star-presets button {
+  height: 26px;
+  min-height: 26px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+}
+
+.pl-star-presets button[data-active] {
+  background: #b5d7ff24;
+  border-color: var(--theme-primary-light, #7aa2f7);
+  color: var(--text, #f5f3ee);
+}
+
+/* ---------------------------------------------------- 星级分布 */
+
+/*
+ * 每个难度一个点。选范围时只看两个数字是「盲选」，
+ * 有了分布才知道 4.2–6.8 到底盖住了什么、漏掉了什么。
+ * 压成无边框细条嵌在控件区与列表之间：区间数字与排除数 footer 上都有，
+ * 不再为图例单开一行。
+ */
+.pl-distribution {
+  margin-top: 6px;
+  flex-shrink: 0;
+}
+
+.pl-spread {
+  position: relative;
+  height: 22px;
+}
+
+.pl-spread-track {
+  position: absolute;
+  top: 7px;
+  left: 0;
+  right: 0;
+  height: 8px;
+  border-radius: 999px;
+  background: #ffffff0d;
+}
+
+.pl-spread-fill {
+  position: absolute;
+  top: 7px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--theme-primary-light, #7aa2f7);
+  opacity: 0.5;
+}
+
+.pl-spread-dots {
+  position: absolute;
+  inset: 0;
+}
+
+.pl-spread-dots i {
+  position: absolute;
+  top: 8px;
+  width: 6px;
+  height: 6px;
+  margin-left: -3px;
+  border-radius: 50%;
+  background: #ffffff30;
+}
+
+.pl-spread-dots i[data-in] {
+  background: var(--text, #f5f3ee);
+}
+
+:root[data-theme-mode="light"] .pl-star-value {
+  background: #202a400a;
+}
+
+:root[data-theme-mode="light"] .pl-spread-track {
+  background: #202a4014;
+}
+
+:root[data-theme-mode="light"] .pl-spread-dots i {
+  background: #202a4033;
+}
+
+:root[data-theme-mode="light"] .pl-spread-dots i[data-in] {
+  background: var(--theme-primary, #185fa5);
+}
+
+.pl-attention {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #fbbf2433;
+  background: #fbbf240f;
+  color: #f0c46a;
+  font-size: 11px;
+  line-height: 1.5;
+  flex-shrink: 0;
+}
+
+.pl-attention svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+/* ---------------------------------------------------------------- 列表 */
+
+/*
+ * 页面形态下没有固定高度的面板容器，flex:1 不再生效；
+ * 用 max-height 让长列表在自身内部滚动，页面不会被几百行拉到无限长。
+ */
+.pl-rows {
+  max-height: min(60vh, 720px);
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-top: 10px;
+  padding-right: 4px;
+  scrollbar-width: thin;
+}
+
+/*
+ * 列宽策略：原条目与匹配结果的内容长度不可预测，两列都允许收缩到 0
+ * （minmax(0, …)），超长错误文本只会压缩自己所在格，不会把操作列挤出视口。
+ * 原条目常见更长的标题，所以给它略多的份额。
+ */
+.pl-row {
+  display: grid;
+  grid-template-columns: 26px minmax(120px, 1.1fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 6px;
+  border-bottom: 1px solid #ffffff0b;
+  transition: background .15s ease;
+}
+
+.pl-row:hover {
+  background: #ffffff06;
+}
+
+.pl-row[data-skipped] {
+  opacity: 0.45;
+}
+
+.pl-row[data-status="failed"] {
+  background: #f8717108;
+}
+
+.pl-index {
+  font-size: 11px;
+  color: #7d8b9e;
+  font-variant-numeric: tabular-nums;
+}
+
+.pl-source {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pl-source strong,
+.pl-selected strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pl-source small,
+.pl-selected small {
+  font-size: 11px;
+  color: var(--text-muted, #aeb9c9);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pl-match {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/*
+ * 状态 pill 是唯一的"结果"层：颜色只出现在这里。
+ * 错误详情与提示都退到解释层（弱红 / 灰），按钮保持中性，避免三种强调抢视线。
+ */
+.pl-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  white-space: nowrap;
+  background: #ffffff0d;
+  color: var(--text-muted, #aeb9c9);
+}
+
+.pl-status svg {
+  width: 11px;
+  height: 11px;
+}
+
+.pl-status[data-status="matched"] {
+  background: #6ee7b71f;
+  color: #6ee7b7;
+}
+
+/* 待定：有候选但分数不够，需要人看一眼。黄色专门留给这一类。 */
+.pl-status[data-status="uncertain"] {
+  background: #fbbf241f;
+  color: #fbbf24;
+}
+
+/* 未找到：一个候选都没有，属于"就是没有"，用中性色，不和待定抢注意力。 */
+.pl-status[data-status="unmatched"] {
+  background: #ffffff0f;
+  color: var(--text-muted, #aeb9c9);
+}
+
+.pl-status[data-status="failed"] {
+  background: #f8717122;
+  color: #f87171;
+}
+
+.pl-hint {
+  font-size: 11px;
+  line-height: 1.5;
+  color: #8c99ab;
+  min-width: 0;
+}
+
+/* 搜索失败会带回整条请求 URL。不断行会把整列撑开，截断后靠 title 看全文。 */
+.pl-error {
+  font-size: 11px;
+  line-height: 1.5;
+  /* 解释层用低饱和弱红，比状态 pill 的红明显退后一级。 */
+  color: #ee9c9c;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.pl-selected {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pl-selected img {
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+  object-fit: cover;
+  border-radius: 6px;
+}
+
+.pl-selected span {
+  min-width: 0;
+  flex: 1;
+}
+
+/* ---------------------------------------------------------------- 操作区 */
+
+/*
+ * 控件基线：select 与图标按钮统一 32px 高；图标按钮做成 32px 方块，
+ * padding 归零后 svg 在容器里几何居中（视觉居中），不再随手摆放。
+ */
+.pl-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+  justify-self: end;
+}
+
+.pl-actions select {
+  box-sizing: border-box;
+  height: 32px;
+  min-height: 32px;
+  max-width: 210px;
+  padding: 4px 8px;
+}
+
+.pl-actions button {
+  box-sizing: border-box;
+  height: 32px;
+  min-height: 32px;
+  width: 32px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.pl-actions svg {
+  width: 15px;
+  height: 15px;
+}
+
+.pl-spin {
+  animation: pl-spin 900ms linear infinite;
+}
+
+@keyframes pl-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ------------------------------------------------------------ 空状态 */
+
+/* 设计过的空状态：图标 + 标题 + 副文案，居中虚线框，替代一句裸灰字。 */
+.pl-empty {
+  flex: 1;
+  min-height: 200px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin-top: 10px;
+  padding: 28px 16px;
+  border: 1px dashed var(--online-line);
+  border-radius: 10px;
+  text-align: center;
+  color: var(--text-muted, #aeb9c9);
+}
+
+.pl-empty svg {
+  width: 26px;
+  height: 26px;
+  margin-bottom: 6px;
+  opacity: 0.55;
+}
+
+.pl-empty strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text, #f5f3ee);
+}
+
+.pl-empty small {
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+/* ---------------------------------------------------------------- 底部 */
+
+/* 写入范围的模式筛选行：只影响「加入收藏夹」，视觉上贴着 footer。 */
+.pl-mode-scope {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-muted, #aeb9c9);
+}
+
+.pl-mode-caption {
+  flex-shrink: 0;
+}
+
+.pl-mode-hint {
+  color: #fbbf24;
+}
+
+.pl-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--online-line);
+}
+
+.pl-footer > div {
+  display: flex;
+  gap: 8px;
+}
+
+/*
+ * 目标收藏夹：原先由「加入收藏夹」对话框询问，现在压进 footer 一行。
+ * 几百首歌导完还要再过一道二次确认，等于让用户把刚确认过的东西再确认一遍。
+ */
+.pl-target {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  min-width: 0;
+}
+
+.pl-target label {
+  font-size: 11px;
+  color: var(--text-muted, #aeb9c9);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pl-target select,
+.pl-target-name {
+  box-sizing: border-box;
+  height: 32px;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--online-line);
+  background: #ffffff08;
+  color: inherit;
+  font-size: 12px;
+}
+
+.pl-target select {
+  max-width: 180px;
+  cursor: pointer;
+}
+
+.pl-target-name {
+  width: 150px;
+}
+
+.pl-auto-download {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-muted, #aeb9c9);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pl-auto-download input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--theme-primary);
+}
+
+:root[data-theme-mode="light"] .pl-target select,
+:root[data-theme-mode="light"] .pl-target-name {
+  background: #202a400a;
+}
+
+/* 全局 select 带 color-scheme: dark，浅色主题下原生弹层会突然变黑，单独纠回来。 */
+:root[data-theme-mode="light"] .pl-target select {
+  color-scheme: light;
+}
+
+/* ------------------------------------------------------- 窄窗口收缩 */
+
+/* 窄窗口下先收下拉宽度与列间距，保证操作列始终留在面板内。 */
+@media (max-width: 760px) {
+  .pl-row {
+    grid-template-columns: 22px minmax(96px, 1fr) minmax(0, 1fr) auto;
+    gap: 8px;
+    padding: 8px 2px;
+  }
+
+  .pl-actions select {
+    max-width: 132px;
+  }
+
+  /* 窄窗口两条轨道各占一行，滑块才有可拖的宽度。 */
+  .pl-tracks .pl-star-track {
+    flex-basis: 100%;
+  }
+}
+
+/* 浅色主题：行分隔、输入框底色与各状态色换成可读的深色版本。 */
+:root[data-theme-mode="light"] .pl-row {
+  border-bottom-color: #202a4014;
+}
+
+:root[data-theme-mode="light"] .pl-row:hover {
+  background: #202a400a;
+}
+
+:root[data-theme-mode="light"] .pl-row[data-status="failed"] {
+  background: #b91c1c08;
+}
+
+:root[data-theme-mode="light"] .pl-input textarea {
+  background: #202a400a;
+}
+
+:root[data-theme-mode="light"] .pl-input textarea::placeholder {
+  color: #76818f;
+}
+
+:root[data-theme-mode="light"] .pl-index,
+:root[data-theme-mode="light"] .pl-hint {
+  color: #5b6472;
+}
+
+:root[data-theme-mode="light"] .pl-error {
+  color: #a63d3b;
+}
+
+:root[data-theme-mode="light"] .pl-attention {
+  color: #8a5a00;
+}
+
+:root[data-theme-mode="light"] .pl-mode-hint {
+  color: #8a5a00;
+}
+
+/* 状态 pill / 筛选按钮的语义色在白底上加深文字、减淡底色，保证对比度。 */
+:root[data-theme-mode="light"] .pl-status[data-status="matched"] {
+  background: #0e8a5a1a;
+  color: #0d7a4c;
+}
+
+:root[data-theme-mode="light"] .pl-status[data-status="uncertain"] {
+  background: #b453091a;
+  color: #8f5c08;
+}
+
+:root[data-theme-mode="light"] .pl-status[data-status="unmatched"] {
+  background: #202a4014;
+  color: #5a5a56;
+}
+
+:root[data-theme-mode="light"] .pl-status[data-status="failed"] {
+  background: #b91c1c1a;
+  color: #a82626;
+}
+
+:root[data-theme-mode="light"] .pl-summary button[data-active] {
+  background: #7aa2f72e;
+}
+
+:root[data-theme-mode="light"] .pl-summary button[data-tone="ok"] {
+  border-color: #0e8a5a55;
+  color: #0d7a4c;
+}
+
+:root[data-theme-mode="light"] .pl-summary button[data-tone="warn"] {
+  border-color: #b4530955;
+  color: #8f5c08;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pl-spin {
+    animation: none;
+  }
+
+  .pl-row,
+  .pl-summary button {
+    transition: none;
+  }
+}

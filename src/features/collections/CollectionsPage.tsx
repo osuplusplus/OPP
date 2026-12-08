@@ -1,14 +1,15 @@
 import { PaginatedList } from "../../shared/components/PaginatedList";
 import * as Dialog from "@radix-ui/react-dialog";
 import { open } from "@tauri-apps/plugin-dialog";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useBeforeUnload, useNavigate } from "react-router-dom";
+import { useBeforeUnload, useLocation, useNavigate } from "react-router-dom";
 import {
   FileInput,
   FolderPlus,
   RefreshCw,
   Save,
+  Share2,
   X,
 } from "lucide-react";
 import { Button } from "../../shared/components/ui";
@@ -16,26 +17,38 @@ import { NotificationCard } from "../../shared/components/notifications";
 import { AppDialog } from "../../shared/components/AppDialog";
 import { APP_TIME_ZONE } from "../../shared/lib/format";
 import { CollectionExplorer } from "./CollectionExplorer";
+import { ImportRulesetPicker } from "./ImportRulesetPicker";
+import { ALL_IMPORT_RULESETS, readImportRulesets, writeImportRulesets } from "./importRuleset";
+import { LazerExportDialog, type LazerExportOptions } from "./LazerExportDialog";
 import { RefreshPreviewDialog, type PendingCollectionRefresh } from "./RefreshPreviewDialog";
+import { StableExportDialog, type StableExportOptions } from "./StableExportDialog";
 import { desktopApi } from "../../shared/lib/tauri";
 import type {
+  BeatmapDownloadResult,
   CollectionSharePreview,
   CommandError,
+  Ruleset,
 } from "../../shared/types/osu";
-import { requestBeatmapDownload, waitForDownloadJob } from "../beatmap-downloads/api";
+import { recordDownloadJob, requestBeatmapDownload, waitForDownloadJob } from "../beatmap-downloads/api";
+import { resolveDefaultDownloadProvider } from "../beatmap-downloads/providers";
 import { collectionsQueryKey, collectionSummariesKey, collectionEntriesKey, useCollectionSummaries, useRefreshCollections } from "./api";
 
 function ImportPreviewDialog({
   preview,
   busy,
+  importRulesets,
+  onImportRulesetsChange,
   onCancel,
   onConfirm,
 }: {
   preview: CollectionSharePreview | null;
   busy: boolean;
+  importRulesets: readonly Ruleset[];
+  onImportRulesetsChange: (next: Ruleset[]) => void;
   onCancel: () => void;
   onConfirm: (download: boolean) => void;
 }) {
+  const rulesetInvalid = Boolean(preview?.downloadable_count) && importRulesets.length === 0;
   return (
     <Dialog.Root onOpenChange={(open) => !open && onCancel()} open={Boolean(preview)}>
       <Dialog.Portal>
@@ -71,10 +84,28 @@ function ImportPreviewDialog({
                   ))}
                 </div>}</PaginatedList>
               </div>
+              {preview.downloadable_count > 0 ? (
+                <div className="border-t border-white/[0.08] px-5 py-3">
+                  <div className="mb-2 flex items-center justify-between gap-2 text-xs text-slate-300">
+                    <span>补齐模式范围</span>
+                    {rulesetInvalid ? <span className="text-amber-300">请至少选择一种模式</span> : null}
+                  </div>
+                  <ImportRulesetPicker value={importRulesets} onChange={onImportRulesetsChange} />
+                </div>
+              ) : null}
               <div className="flex justify-end gap-2 border-t border-white/[0.08] p-5">
                 <Button disabled={busy} onClick={onCancel} variant="ghost">取消</Button>
                 <Button loading={busy} onClick={() => onConfirm(false)}>{preview.downloadable_count ? "仅导入收藏夹" : "确认导入为新收藏夹"}</Button>
-                {preview.downloadable_count > 0 && <Button disabled={busy} variant="primary" onClick={() => onConfirm(true)}>导入并补齐</Button>}
+                {preview.downloadable_count > 0 && (
+                  <Button
+                    disabled={busy || rulesetInvalid}
+                    title={rulesetInvalid ? "请至少选择一种模式" : undefined}
+                    variant="primary"
+                    onClick={() => onConfirm(true)}
+                  >
+                    导入并补齐
+                  </Button>
+                )}
               </div>
             </>
           ) : null}
@@ -93,8 +124,17 @@ export function CollectionsPage() {
   const [shareCode, setShareCode] = useState("");
   const [preview, setPreview] = useState<CollectionSharePreview | null>(null);
   const [refreshPreview, setRefreshPreview] = useState<PendingCollectionRefresh | null>(null);
+  const [lazerExportOpen, setLazerExportOpen] = useState(false);
+  const [stableExportOpen, setStableExportOpen] = useState(false);
+  const [importRulesets, setImportRulesets] = useState<Ruleset[]>(() => readImportRulesets());
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const handledAutoDownloadRef = useRef<string | null>(null);
+  const location = useLocation();
+  const handleImportRulesetsChange = useCallback((next: Ruleset[]) => {
+    setImportRulesets(next);
+    writeImportRulesets(next);
+  }, []);
   const clientLabel = (client: "stable" | "lazer") => (client === "lazer" ? "osu!lazer" : "osu!stable");
   const refresh = async (client: "stable" | "lazer") => {
     setBusy(true);
@@ -175,10 +215,26 @@ export function CollectionsPage() {
       ]);
     }
   }, [queryClient]);
-  const downloadOneFolder = async (folderId: string) => {
+  const downloadOneFolder = useCallback(async (folderId: string) => {
     const folder = collections.data?.folders.find((item) => item.id === folderId);
-    await requestBeatmapDownload({ title: folder?.name ?? "收藏夹补齐", folderIds: [folderId], writeBack: true });
-  };
+    await requestBeatmapDownload({
+      title: folder?.name ?? "收藏夹补齐",
+      folderIds: [folderId],
+      writeBack: true,
+      rulesets: importRulesets,
+      deleteArchives: true,
+      rebuildOsuDb: true,
+    });
+  }, [collections.data?.folders, importRulesets]);
+
+  // 歌单导入页勾选“写入后立即补齐谱面”跳转过来时，自动拉起该收藏夹补齐，并清空路由 state 防止刷新重跑。
+  useEffect(() => {
+    const folderId = (location.state as { autoDownloadFolderId?: string } | null)?.autoDownloadFolderId;
+    if (!folderId || !collections.data || handledAutoDownloadRef.current === folderId) return;
+    handledAutoDownloadRef.current = folderId;
+    navigate("/collections", { replace: true, state: null });
+    void downloadOneFolder(folderId).catch(() => undefined);
+  }, [collections.data, downloadOneFolder, location.state, navigate]);
 
   useEffect(() => {
     if (!collections.data) return;
@@ -216,7 +272,12 @@ export function CollectionsPage() {
     try {
       if (download) {
         const confirmation = requestBeatmapDownload({
-          title: name, folderIds: imported.then((folder) => [folder.id]), writeBack: true,
+          title: name,
+          folderIds: imported.then((folder) => [folder.id]),
+          writeBack: true,
+          rulesets: importRulesets,
+          deleteArchives: true,
+          rebuildOsuDb: true,
         });
         await Promise.all([imported, confirmation]);
       } else {
@@ -233,7 +294,119 @@ export function CollectionsPage() {
     title: "Stable 收藏夹补齐",
     folderIds: (collections.data?.folders ?? []).filter((folder) => folder.source !== "lazer" && folder.stable_sync !== false).map((folder) => folder.id),
     writeBack: true,
+    rulesets: importRulesets,
+    deleteArchives: true,
+    rebuildOsuDb: true,
   });
+  // 一键补齐并写回 osu!stable：直接把所选收藏夹、补齐模式、自动删 .osz、重建 osu!.db 与自动启动参数
+  // 推入统一谱面下载中心，进度、速率、取消与失败重试均在顶栏下载中心统一展示。
+  const exportToStable = async (folderIds: string[], options: StableExportOptions) => {
+    setStableExportOpen(false);
+    setBusy(true);
+    try {
+      const settings = await desktopApi.getSettings();
+      const destination = options.deleteArchives ? "" : (settings.beatmap_download_directory || "");
+      const job = await desktopApi.submitBeatmapDownload({
+        title: "补齐并写回 osu!stable",
+        destination,
+        provider: resolveDefaultDownloadProvider(settings),
+        include_video: settings.include_video_in_beatmap_downloads,
+        overwrite: false,
+        target: {
+          kind: "collection",
+          folder_ids: folderIds,
+          write_back: true,
+          rulesets: importRulesets,
+          delete_archives: options.deleteArchives,
+          rebuild_osu_db: true,
+          launch_stable: options.autoLaunch,
+        },
+      });
+      recordDownloadJob(job);
+      setNotice(`已提交“补齐并写回 osu!stable”到下载中心，完成后将自动解压入库、写回 collection.db${options.autoLaunch ? "并启动游戏" : ""}。`);
+      void waitForDownloadJob(job).then((done) => {
+        void changed();
+        if (done.phase === "cancelled") {
+          setNotice("已取消“补齐并写回 osu!stable”任务。");
+        } else if (done.phase === "failed") {
+          setNotice(done.error?.message || done.import_errors[0] || "补齐并写回 osu!stable 时有部分条目失败，可在下载中心查看并重试。");
+        } else if (done.write_deferred) {
+          setNotice(`已解压 ${done.imported} 个曲包进 Songs；检测到 osu!stable 正在运行，将在游戏退出后自动写回 collection.db。`);
+        } else {
+          const cleanupHint = options.deleteArchives && done.imported > 0 ? "并清理临时 .osz" : "";
+          const launchHint = options.autoLaunch ? "，已自动启动 osu!stable" : "";
+          setNotice(`已写回 ${done.written_folders ?? folderIds.length} 个收藏夹，导入 ${done.imported} 个曲包${cleanupHint}${launchHint}。`);
+        }
+      });
+    } catch (caught) {
+      setNotice((caught as CommandError).message ?? String(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+  // 导出给 osu!lazer：可选自动下载缺失谱面到导出目录内临时缓存 .opp-lazer-cache（绝不污染桌面），
+  // 解压进导出目录 Songs/、回填精确 MD5、自动清理 .osz 并生成 lazer 设置向导可直接导入的目录结构。
+  const exportToLazer = async (folderIds: string[], options: LazerExportOptions) => {
+    setLazerExportOpen(false);
+    const directory = await open({ directory: true, multiple: false });
+    if (typeof directory !== "string") return;
+    setBusy(true);
+    try {
+      const archivePaths: string[] = [];
+      const downloadFailures: BeatmapDownloadResult["failures"] = [];
+      let rulesetEmpty = false;
+      if (options.downloadMissing && importRulesets.length > 0) {
+        setNotice("正在检查要导出到 lazer 的缺失谱面…");
+        const items = await desktopApi.getCollectionDownloadItems(folderIds, importRulesets);
+        const selectedMissingCount = (collections.data?.folders ?? [])
+          .filter((folder) => folderIds.includes(folder.id))
+          .reduce((sum, folder) => sum + folder.missing_count, 0);
+        rulesetEmpty = importRulesets.length < ALL_IMPORT_RULESETS.length && selectedMissingCount > 0 && items.length === 0;
+        if (items.length > 0) {
+          const settings = await desktopApi.getSettings();
+          const trimmedDir = directory.replace(/[\\/]+$/, "");
+          const destination = options.deleteArchives
+            ? `${trimmedDir}\\.opp-lazer-cache`
+            : (settings.beatmap_download_directory || `${trimmedDir}\\.opp-lazer-cache`);
+          const BATCH_LIMIT = 500;
+          setNotice(`正在下载 ${items.length} 个缺失曲包，准备打包到 lazer 导出目录…`);
+          for (let offset = 0; offset < items.length; offset += BATCH_LIMIT) {
+            const download = await desktopApi.downloadOnlineBeatmapsets({
+              destination,
+              provider: resolveDefaultDownloadProvider(settings),
+              overwrite: false,
+              include_video: settings.include_video_in_beatmap_downloads,
+              open_after_download: false,
+              items: items.slice(offset, offset + BATCH_LIMIT),
+            });
+            downloadFailures.push(...download.failures);
+            archivePaths.push(...(download.completed_paths ?? []));
+          }
+        }
+        setNotice("正在解压曲包并生成 lazer 导入目录…");
+      }
+      const result = await desktopApi.exportLazerBundle(
+        directory,
+        folderIds,
+        archivePaths.length ? archivePaths : undefined,
+        options.deleteArchives,
+      );
+      if (archivePaths.length > 0) {
+        await changed();
+      }
+      const cleanupHint = options.deleteArchives && archivePaths.length > 0 ? "，并已自动清理临时 .osz 曲包" : "";
+      const rulesetHint = rulesetEmpty ? "；所选模式下没有需要补齐的谱面" : "";
+      const failedHint = downloadFailures.length > 0 ? `；${downloadFailures.length} 个曲包下载失败` : "";
+      const missingHint = result.missing_maps > 0 ? `；另有 ${result.missing_maps} 个难度在本地找不到谱面文件` : "";
+      setNotice(
+        `已导出 ${result.written_folders} 个收藏夹并打包 ${result.copied_sets} 个谱面集到 ${result.directory}${cleanupHint}${rulesetHint}${failedHint}${missingHint}。下一步：打开 osu!lazer → 设置 → 运行设置向导 → 从之前的 osu! 安装导入，选择该目录即可。`,
+      );
+    } catch (caught) {
+      setNotice((caught as CommandError).message ?? String(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
   const completeLeave = () => { const target = pendingNavigation; setLeavePrompt(false); setPendingNavigation(null); if (target) navigate(target); };
   const saveAndLeave = async () => {
     setBusy(true);
@@ -249,10 +422,11 @@ export function CollectionsPage() {
 
   return <>
     <CollectionExplorer folders={collections.data?.folders ?? []} loading={collections.isLoading} failed={collections.isError} onRetry={() => void collections.refetch()} onChanged={changed} onDownload={downloadOneFolder} onNotice={setNotice} toolbar={<>
-      <Button onClick={() => setManageOpen(true)} size="sm"><FolderPlus className="size-4" />新建 / 导入</Button>
+      <Button onClick={() => setManageOpen(true)} size="sm" variant="secondary"><FolderPlus className="size-4" />新建 / 导入</Button>
       <Button disabled={busy} onClick={() => void refresh("stable")} size="sm" variant="secondary"><RefreshCw className="size-3.5" />读取 Stable</Button>
       <Button disabled={busy} onClick={() => void refresh("lazer")} size="sm" variant="secondary"><RefreshCw className="size-3.5" />读取 lazer</Button>
-      <Button loading={busy} onClick={() => void writeWithAutoDownload()} size="sm"><Save className="size-3.5" />补齐并写回 Stable</Button>
+      <Button disabled={busy} onClick={() => setLazerExportOpen(true)} size="sm" variant="secondary"><Share2 className="size-3.5" />导出给 lazer</Button>
+      <Button disabled={busy} loading={busy} onClick={() => setStableExportOpen(true)} size="sm" variant="secondary"><Save className="size-3.5" />补齐并写回 Stable</Button>
     </>} />
     {notice ? <NotificationCard className="fixed bottom-5 left-1/2 z-[100] -translate-x-1/2" description={notice} onClose={() => setNotice(null)} title="收藏夹提示" tone="info" /> : null}
     <Dialog.Root open={manageOpen} onOpenChange={setManageOpen}><Dialog.Portal><Dialog.Overlay className="collection-dialog-overlay" /><Dialog.Content className="collection-modal"><Dialog.Title>新建与导入</Dialog.Title><Dialog.Description>创建自己的收藏夹，或导入分享码和谱面压缩包。</Dialog.Description>
@@ -262,8 +436,28 @@ export function CollectionsPage() {
       <div className="mt-5 text-xs text-slate-400">{collections.data?.sources.map((source) => <p className="mt-2" key={source.client}>{source.client}: {source.message}</p>)}</div>
       <div className="collection-modal-actions"><Dialog.Close>完成</Dialog.Close></div>
     </Dialog.Content></Dialog.Portal></Dialog.Root>
-    <ImportPreviewDialog busy={busy} onCancel={() => setPreview(null)} onConfirm={(download) => void confirmImport(download)} preview={preview} />
+    <ImportPreviewDialog busy={busy} importRulesets={importRulesets} onCancel={() => setPreview(null)} onConfirm={(download) => void confirmImport(download)} onImportRulesetsChange={handleImportRulesetsChange} preview={preview} />
     <RefreshPreviewDialog busy={busy} onCancel={() => setRefreshPreview(null)} onConfirm={() => void confirmRefresh()} pending={refreshPreview} />
+    {lazerExportOpen ? (
+      <LazerExportDialog
+        busy={busy}
+        folders={collections.data?.folders ?? []}
+        importRulesets={importRulesets}
+        onCancel={() => setLazerExportOpen(false)}
+        onConfirm={(folderIds, options) => void exportToLazer(folderIds, options)}
+        onImportRulesetsChange={handleImportRulesetsChange}
+      />
+    ) : null}
+    {stableExportOpen ? (
+      <StableExportDialog
+        busy={busy}
+        folders={collections.data?.folders ?? []}
+        importRulesets={importRulesets}
+        onCancel={() => setStableExportOpen(false)}
+        onConfirm={(folderIds, options) => void exportToStable(folderIds, options)}
+        onImportRulesetsChange={handleImportRulesetsChange}
+      />
+    ) : null}
     <AppDialog closeDisabled={busy} description="收藏夹修改已保存在 OPP。离开前是否写回 osu!stable？" footer={<><Button disabled={busy} onClick={stay} variant="ghost">留在此页</Button><Button disabled={busy} onClick={discardAndLeave} variant="secondary">暂不写回</Button><Button loading={busy} onClick={() => void saveAndLeave()}><Save className="size-4" />写回并离开</Button></>} onOpenChange={(open) => { if (!open && !busy) stay(); }} open={leavePrompt} size="sm" title="收藏夹尚未写回游戏"><p className="text-sm leading-6 text-slate-300">选择暂不写回只会离开当前页面，不会丢失 OPP 中的修改。</p></AppDialog>
   </>;
 }

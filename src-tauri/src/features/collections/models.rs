@@ -236,6 +236,19 @@ pub struct CollectionWriteResult {
     pub backup_path: Option<String>,
 }
 
+/// 导出给 lazer 的结果：收藏夹写入数与谱面复制情况分开统计。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LazerExportResult {
+    pub written_folders: usize,
+    /// 因缺少 `checksum` 无法写入 collection.db 的条目数。
+    pub skipped_entries: usize,
+    /// 成功复制或解压进 `Songs/` 的谱面集数量。
+    pub copied_sets: usize,
+    /// 本地索引里找不到文件、因而没有随行的谱面数量（按难度计）。
+    pub missing_maps: usize,
+    pub directory: String,
+}
+
 /// 删除收藏夹的结果：本地删除总是成功，区别在游戏侧 collection.db 是否同步。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CollectionDeleteResult {

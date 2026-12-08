@@ -264,6 +264,14 @@ export interface CollectionWriteResult {
   skipped_entries: number;
   backup_path: string | null;
 }
+
+export interface LazerExportResult {
+  written_folders: number;
+  skipped_entries: number;
+  copied_sets: number;
+  missing_maps: number;
+  directory: string;
+}
 /** 删除收藏夹的结果：本地删除总是成功，区别在游戏侧 collection.db 是否同步移除。 */
 export interface CollectionDeleteResult {
   name: string;

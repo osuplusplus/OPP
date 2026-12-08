@@ -1446,6 +1446,36 @@ impl LocalAnalysisService {
             }))
     }
 
+    /// 按 MD5 批量取谱面文件的物理路径，用于把本地谱面复制到导出目录。
+    ///
+    /// 与 `find_beatmaps_by_md5` 共用同一份索引，区别只是返回文件路径而不是摘要；
+    /// 查不到的 MD5 不会出现在结果里，调用方按「缺失」处理。
+    pub fn beatmap_paths_by_md5(
+        &self,
+        client: LocalClient,
+        checksums: &BTreeSet<String>,
+    ) -> CommandResult<BTreeMap<String, String>> {
+        if checksums.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let index = self.require_current_index(client)?;
+        let found = checksums
+            .iter()
+            .filter_map(|checksum| {
+                let position = index.beatmap_md5_lookup.get(checksum)?;
+                let entry = index.entries.get(*position)?;
+                let IndexedData::Beatmap { .. } = &entry.data else {
+                    return None;
+                };
+                Some((
+                    checksum.clone(),
+                    entry.physical_path.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect::<BTreeMap<_, _>>();
+        Ok(found)
+    }
+
     /// Resolves a collection of stable MD5 hashes in one pass over the local
     /// index. This avoids the quadratic file scan that results from resolving
     /// every game-collection entry independently.

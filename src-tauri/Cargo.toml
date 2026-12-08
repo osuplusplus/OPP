@@ -71,6 +71,7 @@ osu_replay_render = { git = "https://github.com/Ohdmire/osu-replay-render" }
 kira = "0.10"
 rodio = { version = "0.21", default-features = false, features = ["playback", "symphonia-mp3", "symphonia-ogg", "symphonia-vorbis", "symphonia-wav", "symphonia-pcm", "symphonia-flac"] }
 souvlaki = "0.8.3"
+tempfile = "3"
 wsola = "0.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -81,4 +82,3 @@ winreg = "0.55"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_UI_ColorSystem", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_System_WindowsProgramming" ] }
 
 [dev-dependencies]
-tempfile = "3"

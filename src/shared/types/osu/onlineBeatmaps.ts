@@ -182,6 +182,15 @@ export interface BeatmapDownloadItem {
   allow_extra_difficulties?: boolean;
 }
 
+export interface BeatmapDownloadRequest {
+  destination: string;
+  provider: BeatmapDownloadProvider;
+  overwrite: boolean;
+  include_video: boolean;
+  items: BeatmapDownloadItem[];
+  open_after_download?: boolean;
+}
+
 export interface BeatmapDownloadFailure {
   beatmapset_id: number;
   title: string;
@@ -226,7 +235,17 @@ export interface BeatmapDownloadProgress {
 
 export type BeatmapDownloadTarget =
   | { kind: "beatmapsets"; items: BeatmapDownloadItem[]; client: OsuClient | null }
-  | { kind: "collection"; folder_ids: string[]; write_back: boolean; limit?: number; beatmapset_ids?: number[] };
+  | {
+    kind: "collection";
+    folder_ids: string[];
+    write_back: boolean;
+    limit?: number;
+    beatmapset_ids?: number[];
+    rulesets?: Ruleset[];
+    delete_archives?: boolean;
+    rebuild_osu_db?: boolean;
+    launch_stable?: boolean;
+  };
 
 export interface BeatmapDownloadJobRequest {
   title: string;

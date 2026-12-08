@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { desktopApi } from "../../shared/lib/tauri";
-import type { BeatmapDownloadItem, BeatmapDownloadJob, BeatmapDownloadJobRequest, BeatmapDownloadTarget, OnlineBeatmapset, OsuClient } from "../../shared/types/osu";
+import type { BeatmapDownloadItem, BeatmapDownloadJob, BeatmapDownloadJobRequest, BeatmapDownloadTarget, OnlineBeatmapset, OsuClient, Ruleset } from "../../shared/types/osu";
 
 export type BeatmapDownloadSelection = Pick<OnlineBeatmapset, "id" | "title" | "artist" | "creator" | "status" | "availability"> & {
   beatmaps?: { id: number }[];
@@ -19,7 +19,15 @@ type PreparedItems = { items: BeatmapDownloadItem[]; warning?: string };
 
 type DownloadDraft = { title: string } & (
   | { items: BeatmapDownloadItem[] | Promise<PreparedItems>; defaultClient?: OsuClient | null; warning?: string }
-  | { folderIds: string[] | Promise<string[]>; writeBack: boolean; chooseCollectionLimit?: boolean }
+  | {
+    folderIds: string[] | Promise<string[]>;
+    writeBack: boolean;
+    chooseCollectionLimit?: boolean;
+    rulesets?: Ruleset[];
+    deleteArchives?: boolean;
+    rebuildOsuDb?: boolean;
+    launchStable?: boolean;
+  }
   | { retry: { id: number; collection: boolean } }
 );
 
@@ -35,7 +43,17 @@ async function prepareDownload(draft: DownloadDraft): Promise<PreparedDownload> 
     return { target: options.target, options };
   }
   if ("folderIds" in draft) {
-    return { target: { kind: "collection", folder_ids: await draft.folderIds, write_back: draft.writeBack } };
+    return {
+      target: {
+        kind: "collection",
+        folder_ids: await draft.folderIds,
+        write_back: draft.writeBack,
+        rulesets: draft.rulesets,
+        delete_archives: draft.deleteArchives,
+        rebuild_osu_db: draft.rebuildOsuDb,
+        launch_stable: draft.launchStable,
+      },
+    };
   }
   const { items, warning } = Array.isArray(draft.items)
     ? { items: draft.items, warning: draft.warning }

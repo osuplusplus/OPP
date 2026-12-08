@@ -982,3 +982,351 @@ fn deleting_non_synced_pool_records_no_pending_stable_deletion() {
             .is_empty()
     );
 }
+
+/// 导出给 lazer：目录里必须同时有可解析的 collection.db 与空的 osu!.import.cfg，
+/// 后者是 lazer setup wizard 的检查凭证（缺失或非文件都会被拒）。
+#[test]
+fn lazer_export_writes_importable_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = CollectionService::new(directory.path()).unwrap();
+    let folder = service.create("Lazer 导出", "user").unwrap();
+    service.enable_stable_sync(&folder.id).unwrap();
+    let target = directory.path().join("lazer-import");
+    fs::create_dir_all(&target).unwrap();
+
+    let db = stable::stable_db_for_write(&service.value.lock().unwrap()).0;
+    assert_eq!(db.folders.len(), 1);
+    stable::write_lazer_import_files(&db, &target).unwrap();
+
+    // 两个 cfg 名字都被社区实现用过，缺任一都可能过不了 lazer 的目录检查。
+    for name in ["osu!.import.cfg", "osu!.user.cfg"] {
+        let marker = target.join(name);
+        assert!(marker.is_file(), "缺少 {name} 时 lazer 不会接受该目录");
+        assert_eq!(
+            fs::metadata(&marker).unwrap().len(),
+            0,
+            "{name} 必须是空文件"
+        );
+    }
+
+    let parsed = parse_stable_db(&fs::read(target.join("collection.db")).unwrap()).unwrap();
+    assert_eq!(parsed.folders.len(), 1);
+    assert_eq!(parsed.folders[0].name, folder.name);
+}
+
+/// 命令层的空目录前置校验：空白参数必须报 `INVALID_DIRECTORY`，有效路径去掉首尾空格。
+#[test]
+fn lazer_export_rejects_blank_directory() {
+    let error = stable::resolve_lazer_export_dir("   ").unwrap_err();
+    assert_eq!(error.code, "INVALID_DIRECTORY");
+    assert_eq!(
+        stable::resolve_lazer_export_dir(" D:\\osu\\export ").unwrap(),
+        std::path::PathBuf::from("D:\\osu\\export")
+    );
+}
+
+/// 导出 lazer 时只写入所选收藏夹：未选中的不出现，校验和也只来自选中项。
+#[test]
+fn lazer_export_keeps_only_selected_folders() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = CollectionService::new(directory.path()).unwrap();
+    let kept = service.create("保留", "user").unwrap();
+    let dropped = service.create("丢弃", "user").unwrap();
+    service.enable_stable_sync(&kept.id).unwrap();
+    service.enable_stable_sync(&dropped.id).unwrap();
+
+    let (db, skipped_entries, checksums) = stable::selected_stable_db(
+        &service.value.lock().unwrap(),
+        std::slice::from_ref(&kept.id),
+    );
+    assert_eq!(db.folders.len(), 1);
+    assert_eq!(db.folders[0].name, "保留");
+    assert_eq!(skipped_entries, 0);
+    assert!(checksums.is_empty());
+}
+
+/// 导出目录的 Songs 复制要保留相对结构：.osu 与音频必须同目录，lazer 才能直接游玩。
+#[test]
+fn copy_directory_preserves_nested_files() {
+    let source = tempfile::tempdir().unwrap();
+    fs::create_dir_all(source.path().join("sub")).unwrap();
+    fs::write(source.path().join("chart.osu"), b"osu file format v14\n").unwrap();
+    fs::write(source.path().join("sub/audio.mp3"), b"id3").unwrap();
+
+    let target_root = tempfile::tempdir().unwrap();
+    let target = target_root.path().join("Songs/123 Artist - Title");
+    stable::copy_directory(source.path(), &target).unwrap();
+
+    assert_eq!(
+        fs::read(target.join("chart.osu")).unwrap(),
+        b"osu file format v14\n"
+    );
+    assert_eq!(fs::read(target.join("sub/audio.mp3")).unwrap(), b"id3");
+}
+
+/// 压缩比防炸弹校验只拦展开后 ≥ 4 MB 的异常大文件：20 KB 文本 .osu 压成 90 字节
+/// 不应被误杀，而 10 MB 压成 10 KB 的真炸弹必须被拦截。
+#[test]
+fn compression_ratio_check_allows_small_text_files_and_blocks_bombs() {
+    assert!(!downloads::is_suspicious_compression_ratio(0, 0));
+    assert!(downloads::is_suspicious_compression_ratio(1024, 0));
+    assert!(!downloads::is_suspicious_compression_ratio(20 * 1024, 90));
+    assert!(downloads::is_suspicious_compression_ratio(
+        10 * 1024 * 1024,
+        10 * 1024
+    ));
+}
+
+/// 补齐模式筛选：缺省或全选 4 模式不过滤；未知模式的老条目保留；指定子集仅放行命中模式。
+#[test]
+fn collection_download_ruleset_filter_preserves_unknown_entries() {
+    use crate::domain::Ruleset;
+    assert!(downloads::entry_matches_rulesets(Some("osu"), None));
+    assert!(downloads::entry_matches_rulesets(
+        None,
+        Some(&[Ruleset::Mania])
+    ));
+    assert!(downloads::entry_matches_rulesets(
+        Some("mania"),
+        Some(&[Ruleset::Mania])
+    ));
+    assert!(downloads::entry_matches_rulesets(
+        Some("catch"),
+        Some(&[Ruleset::Fruits])
+    ));
+    assert!(!downloads::entry_matches_rulesets(
+        Some("osu"),
+        Some(&[Ruleset::Mania])
+    ));
+}
+
+/// 导出目录指向真实 osu!stable 或 osu!lazer 安装目录时必须拒绝，避免覆盖原库。
+#[test]
+fn lazer_export_rejects_game_installation_directory() {
+    let stable_dir = tempfile::tempdir().unwrap();
+    fs::write(stable_dir.path().join("osu!.exe"), b"stub").unwrap();
+    let error =
+        stable::resolve_lazer_export_dir(&stable_dir.path().display().to_string()).unwrap_err();
+    assert_eq!(error.code, "INVALID_DIRECTORY");
+
+    let lazer_dir = tempfile::tempdir().unwrap();
+    fs::write(lazer_dir.path().join("client.realm"), b"stub").unwrap();
+    let error =
+        stable::resolve_lazer_export_dir(&lazer_dir.path().display().to_string()).unwrap_err();
+    assert_eq!(error.code, "INVALID_DIRECTORY");
+}
+
+/// lazer 导出带入刚下载的 `.osz`：解压进导出目录 `Songs/`、回填收藏夹条目的精确 MD5
+/// 供 `collection.db` 写入，且不把 Stable 本地 `resolved` 误标为已安装。
+#[test]
+fn lazer_export_extracts_archives_and_backfills_checksums_without_marking_stable_resolved() {
+    let workspace = tempfile::tempdir().unwrap();
+    let service = CollectionService::new(workspace.path()).unwrap();
+    let folder = service.create("网易云歌单", "user").unwrap();
+    service.enable_stable_sync(&folder.id).unwrap();
+    service
+        .add_entries(
+            &folder.id,
+            vec![CollectionCandidate {
+                beatmap_id: Some(501),
+                beatmapset_id: Some(500),
+                checksum: None,
+                ruleset: Some("osu".into()),
+                difficulty_name: "Insane".into(),
+                title: "Song Title".into(),
+                artist: "Artist".into(),
+                creator: "Mapper".into(),
+                local_client: None,
+                local_resource_id: None,
+            }],
+        )
+        .unwrap();
+
+    // 构造真实 .osz 压缩包（含 .osu 与音频）
+    let osz_path = workspace.path().join("500 Artist - Song Title.osz");
+    let osu_bytes = b"osu file format v14\n[General]\nMode:0\n[Metadata]\nTitle:Song Title\nArtist:Artist\nCreator:Mapper\nVersion:Insane\nBeatmapID:501\nBeatmapSetID:500\n";
+    {
+        let file = fs::File::create(&osz_path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("chart.osu", options).unwrap();
+        std::io::Write::write_all(&mut zip, osu_bytes).unwrap();
+        zip.start_file("audio.mp3", options).unwrap();
+        std::io::Write::write_all(&mut zip, b"fake-mp3").unwrap();
+        zip.finish().unwrap();
+    }
+
+    let export_dir = workspace.path().join("lazer-bundle");
+    let songs_root = export_dir.join("Songs");
+    let extracted = downloads::extract_archives_for_bundle(
+        &songs_root,
+        &[osz_path.display().to_string()],
+        true,
+    )
+    .unwrap();
+    assert_eq!(extracted.extracted_sets, 1);
+    assert_eq!(extracted.deleted_archives, 1);
+    assert!(
+        !osz_path.exists(),
+        "解压成功后应自动删除对应的临时 .osz 文件"
+    );
+    assert!(
+        songs_root
+            .join("500 Artist - Song Title/chart.osu")
+            .is_file()
+    );
+    assert!(
+        songs_root
+            .join("500 Artist - Song Title/audio.mp3")
+            .is_file()
+    );
+
+    let selected = std::collections::HashSet::from([folder.id.clone()]);
+    service
+        .update(|file| {
+            let (resolved, unresolved) = downloads::apply_downloaded_maps(
+                file,
+                &selected,
+                &extracted.downloaded,
+                &extracted.legacy_maps,
+                false,
+            );
+            assert_eq!(resolved, 1);
+            assert_eq!(unresolved, 0);
+            Ok(())
+        })
+        .unwrap();
+
+    let file = service.value.lock().unwrap();
+    let entry = &file.folders[0].entries[0];
+    assert!(
+        !entry.resolved,
+        "仅解压进 lazer 导出包时不应误标 Stable 已安装"
+    );
+    let expected_md5 = entry.checksum.clone().expect("应已回填精确 MD5");
+
+    let (db, skipped, checksums) =
+        stable::selected_stable_db(&file, std::slice::from_ref(&folder.id));
+    assert_eq!(skipped, 0);
+    assert!(checksums.contains(&expected_md5));
+    stable::write_lazer_import_files(&db, &export_dir).unwrap();
+    let parsed = parse_stable_db(&fs::read(export_dir.join("collection.db")).unwrap()).unwrap();
+    assert_eq!(parsed.folders[0].checksums, vec![expected_md5]);
+}
+
+/// 清理已解压曲包：仅删 `.osz`；若在专属临时目录且目录变空则顺带删目录，绝不碰普通目录或非曲包文件。
+#[test]
+fn cleanup_extracted_archive_deletes_osz_and_empty_temp_cache_only() {
+    let workspace = tempfile::tempdir().unwrap();
+    let cache_dir = workspace.path().join(".opp-lazer-cache");
+    fs::create_dir_all(&cache_dir).unwrap();
+    let osz = cache_dir.join("123 Artist - Song.osz");
+    fs::write(&osz, b"zip").unwrap();
+    assert!(downloads::cleanup_extracted_archive(&osz));
+    assert!(!osz.exists());
+    assert!(!cache_dir.exists(), "空临时缓存目录应自动清理");
+
+    let desktop_dir = workspace.path().join("Desktop");
+    fs::create_dir_all(&desktop_dir).unwrap();
+    let note = desktop_dir.join("notes.txt");
+    let desktop_osz = desktop_dir.join("456 Artist - Track.osz");
+    fs::write(&note, b"keep").unwrap();
+    fs::write(&desktop_osz, b"zip").unwrap();
+    assert!(!downloads::cleanup_extracted_archive(&note));
+    assert!(downloads::cleanup_extracted_archive(&desktop_osz));
+    assert!(note.is_file(), "非 .osz 文件绝不能被删除");
+    assert!(desktop_dir.is_dir(), "普通目录（如桌面）绝不能被删除");
+}
+
+/// 触发 osu!stable 重建索引前把原 `osu!.db` 安全改名为 `osu!.db.opp-bak`。
+#[test]
+fn stage_osu_db_for_rebuild_moves_db_to_backup() {
+    let stable_root = tempfile::tempdir().unwrap();
+    assert!(!stable::stage_osu_db_for_rebuild(stable_root.path()).unwrap());
+
+    let db = stable_root.path().join("osu!.db");
+    let bak = stable_root.path().join("osu!.db.opp-bak");
+    fs::write(&db, b"v1-db-bytes").unwrap();
+    assert!(stable::stage_osu_db_for_rebuild(stable_root.path()).unwrap());
+    assert!(!db.exists());
+    assert_eq!(fs::read(&bak).unwrap(), b"v1-db-bytes");
+
+    // 第二次触发时应平滑替换旧备份而不报错。
+    fs::write(&db, b"v2-db-bytes").unwrap();
+    assert!(stable::stage_osu_db_for_rebuild(stable_root.path()).unwrap());
+    assert_eq!(fs::read(&bak).unwrap(), b"v2-db-bytes");
+}
+
+/// 导出给 lazer 是独立离线导入包：用户显式勾选的赛事图池（`stable_sync = false`）
+/// 与 `source = Lazer` 收藏夹必须正常写入 `collection.db`，不能被静默丢弃；
+/// 而写回真实 Stable 的 `stable_db_for_write` 仍必须严格排除这两类收藏夹。
+#[test]
+fn lazer_export_includes_non_synced_pools_and_lazer_folders_when_selected() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = CollectionService::new(directory.path()).unwrap();
+    let pool = service
+        .replace_tournament_pool(
+            "tournament:opp:https://example.com/lazer-export-pool",
+            "赛事图池",
+            vec![CollectionCandidate {
+                beatmap_id: Some(10),
+                beatmapset_id: Some(20),
+                checksum: Some("11111111111111111111111111111111".into()),
+                ruleset: Some("osu".into()),
+                difficulty_name: "Hard".into(),
+                title: "Pool Song".into(),
+                artist: "Artist".into(),
+                creator: "Mapper".into(),
+                local_client: None,
+                local_resource_id: None,
+            }],
+            None,
+        )
+        .unwrap();
+    let lazer_mirror = service.create("lazer 跨机迁移", "user").unwrap();
+    service
+        .add_entries(
+            &lazer_mirror.id,
+            vec![CollectionCandidate {
+                beatmap_id: Some(11),
+                beatmapset_id: Some(21),
+                checksum: Some("22222222222222222222222222222222".into()),
+                ruleset: Some("mania".into()),
+                difficulty_name: "4K".into(),
+                title: "Lazer Song".into(),
+                artist: "Artist".into(),
+                creator: "Mapper".into(),
+                local_client: None,
+                local_resource_id: None,
+            }],
+        )
+        .unwrap();
+    service
+        .update(|file| {
+            let folder = file
+                .folders
+                .iter_mut()
+                .find(|folder| folder.id == lazer_mirror.id)
+                .unwrap();
+            folder.source = CollectionSource::Lazer;
+            folder.read_only = true;
+            folder.stable_sync = false;
+            Ok(())
+        })
+        .unwrap();
+
+    let file = service.value.lock().unwrap();
+    // 写回真实 Stable 时两者都不应进入 collection.db。
+    let (write_db, _) = stable::stable_db_for_write(&file);
+    assert!(write_db.folders.is_empty());
+
+    // 导出给 lazer 时按显式勾选原样写入，不静默丢夹。
+    let (export_db, skipped, checksums) =
+        stable::selected_stable_db(&file, &[pool.id.clone(), lazer_mirror.id.clone()]);
+    assert_eq!(skipped, 0);
+    assert_eq!(export_db.folders.len(), 2);
+    assert_eq!(export_db.folders[0].name, "赛事图池");
+    assert_eq!(export_db.folders[1].name, "lazer 跨机迁移");
+    assert!(checksums.contains("11111111111111111111111111111111"));
+    assert!(checksums.contains("22222222222222222222222222222222"));
+}

@@ -9,6 +9,7 @@ import {
   Heart,
   Image,
   LayoutDashboard,
+  ListMusic,
   Map,
   Music2,
   PackageOpen,
@@ -87,6 +88,7 @@ export function Sidebar({ profile, loading }: { profile?: OwnProfile; loading: b
         <NavGroup label="核心功能">
           <div data-onboarding="online-and-collections">
             <NavItem emphasis="beatmaps" icon={Music2} label="在线谱面" to="/online/beatmaps" />
+            <NavItem emphasis="beatmaps" icon={ListMusic} label="歌单导入" to="/playlist-import" />
             <NavItem emphasis="beatmaps" icon={Heart} label="谱面收藏夹" to="/collections" />
             <NavItem emphasis="beatmaps" icon={PackageOpen} label="BeatmapHub" to="/beatmaphub" />
           </div>

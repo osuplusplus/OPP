@@ -1162,10 +1162,7 @@ fn worker(rx: std::sync::mpsc::Receiver<Cmd>) {
                 s.dirty = true;
                 // 音效:播放头跨过的事件即触发(事件表按时间排序)。
                 if s.hitsounds && !s.hs_sounds.is_empty() {
-                    loop {
-                        let Some(event) = s.hs_events.get(s.hs_cursor).copied() else {
-                            break;
-                        };
+                    while let Some(event) = s.hs_events.get(s.hs_cursor).copied() {
                         if event.time > s.t {
                             break;
                         }
@@ -2216,7 +2213,7 @@ fn live_render_list_skins_blocking(
             });
         }
     }
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     Ok(out)
 }
 

@@ -594,7 +594,7 @@ async fn run_irc_session(
                     }
                 };
                 let line = String::from_utf8_lossy(&buffer[..bytes]).into_owned();
-                buffer.truncate(0);
+                buffer.clear();
                 match parse_irc_line(&line, nick) {
                     Some(IrcEvent::Ping(token)) => {
                         send(&mut writer, &format!("PONG :{token}")).await?;
