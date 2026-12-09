@@ -270,6 +270,8 @@ export interface LazerExportResult {
   skipped_entries: number;
   copied_sets: number;
   missing_maps: number;
+  download_failures: string[];
+  archive_failures: string[];
   directory: string;
 }
 /** 删除收藏夹的结果：本地删除总是成功，区别在游戏侧 collection.db 是否同步移除。 */

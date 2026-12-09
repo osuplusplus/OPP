@@ -14,7 +14,7 @@ use md5::{Digest, Md5};
 use tauri::{AppHandle, State};
 
 use super::{
-    CollectionDownloadItem, CollectionInstallResult,
+    CollectionDownloadItem, CollectionEntry, CollectionInstallResult,
     service::{LocalPresenceCacheEntry, cached_local_presence, touch},
     task::{check_collection_cancel, emit_collection_progress},
 };
@@ -233,6 +233,22 @@ pub(crate) async fn collection_download_items(
         })?;
     }
 
+    missing_collection_download_items(&selected, rulesets, state, cancel, report, |entry| {
+        entry.resolved
+    })
+    .await
+}
+
+/// Completes map IDs and builds download items using the destination's presence check.
+pub(super) async fn missing_collection_download_items(
+    selected: &HashSet<String>,
+    rulesets: Option<&[Ruleset]>,
+    state: &AppState,
+    cancel: &AtomicBool,
+    report: &(dyn Fn(&str, usize, usize, String) + Sync),
+    is_present: impl Fn(&CollectionEntry) -> bool + Sync,
+) -> CommandResult<Vec<CollectionDownloadItem>> {
+    check_collection_cancel(cancel)?;
     let unresolved_checksums = {
         let file = state
             .collections
@@ -244,7 +260,7 @@ pub(crate) async fn collection_download_items(
             .filter(|folder| selected.contains(&folder.id))
             .flat_map(|folder| folder.entries.iter())
             .filter(|entry| {
-                !entry.resolved
+                !is_present(entry)
                     && entry.beatmapset_id.is_none()
                     && entry_matches_rulesets(entry.ruleset.as_deref(), rulesets)
             })
@@ -387,7 +403,7 @@ pub(crate) async fn collection_download_items(
         .filter(|folder| selected.contains(&folder.id))
         .flat_map(|folder| folder.entries.iter())
         .filter(|entry| {
-            !entry.resolved && entry_matches_rulesets(entry.ruleset.as_deref(), rulesets)
+            !is_present(entry) && entry_matches_rulesets(entry.ruleset.as_deref(), rulesets)
         })
         .filter_map(|entry| {
             entry
@@ -485,6 +501,7 @@ pub(crate) fn install_job_downloads(
     folder_ids: Vec<String>,
     archive_paths: Vec<String>,
     delete_archives: bool,
+    rebuild_osu_db: bool,
     state: &AppState,
     cancel: &AtomicBool,
     report: &(dyn Fn(&str, usize, usize, String) + Sync),
@@ -502,6 +519,7 @@ pub(crate) fn install_job_downloads(
             folder_ids.clone(),
             paths,
             delete_archives,
+            rebuild_osu_db,
             state,
             cancel,
             report,
@@ -536,8 +554,7 @@ pub(crate) fn install_job_downloads(
 /// 曲包由 OPP 直接解压（不依赖 osu! 启动时序）；解压进 Songs 在 osu! 运行时
 /// 也是安全的（游戏 F5/重启时自动发现新谱面），collection.db 写回在其后统一
 /// 进行且自行校验游戏状态，因此这里不再拒绝游戏运行中的调用。
-/// 当 `delete_archives` 为 `Some(true)` 时，每个成功解压（或已存在同前缀）的 `.osz`
-/// 会在关闭文件句柄后自动删除，避免在桌面等下载目录残留大量已导入曲包。
+/// 自动清理仅适用于从 Stable 专用缓存成功解压的曲包。
 #[tauri::command(async)]
 pub fn install_collection_downloads(
     folder_ids: Vec<String>,
@@ -553,6 +570,7 @@ pub fn install_collection_downloads(
         folder_ids,
         archive_paths,
         delete_archives.unwrap_or(false),
+        false,
         &state,
         &state.collection_task_cancel,
         &report,
@@ -563,18 +581,25 @@ pub(crate) fn install_downloads(
     folder_ids: Vec<String>,
     archive_paths: Vec<String>,
     delete_archives: bool,
+    rebuild_osu_db: bool,
     state: &AppState,
     cancel: &AtomicBool,
     report: &(dyn Fn(&str, usize, usize, String) + Sync),
 ) -> CommandResult<CollectionInstallResult> {
     check_collection_cancel(cancel)?;
     let resolved = state.local_analysis.resolved_source(LocalClient::Stable)?;
-    if !resolved.status.valid || resolved.status.install_root.is_none() {
+    let Some(stable_root) = resolved
+        .status
+        .install_root
+        .filter(|_| resolved.status.valid)
+        .map(PathBuf::from)
+    else {
         return Err(CommandError::new(
             "COLLECTION_SOURCE_UNAVAILABLE",
             "未配置有效的 osu!stable 目录",
         ));
-    }
+    };
+    let managed_cache = stable_root.join(".opp-stable-cache");
 
     let mut installed_sets = 0usize;
     let mut extracted_sets = 0usize;
@@ -589,9 +614,9 @@ pub(crate) fn install_downloads(
         ));
     }
     // 曲包解压目标：优先采用 osu!.cfg 解析出的真实 BeatmapDirectory，未配置时回退 <root>/Songs。
-    let songs_root = resolved.beatmap_root.clone().unwrap_or_else(|| {
-        PathBuf::from(resolved.status.install_root.clone().unwrap_or_default()).join("Songs")
-    });
+    let songs_root = resolved
+        .beatmap_root
+        .unwrap_or_else(|| stable_root.join("Songs"));
     fs::create_dir_all(&songs_root)?;
     let mut task_expanded_size = 0u64;
     report(
@@ -678,11 +703,17 @@ pub(crate) fn install_downloads(
             &archive_maps,
             cancel,
         )? {
+            if rebuild_osu_db && extracted_sets == 0 {
+                state.collections.update(|file| {
+                    file.pending_stable_rebuilds.insert(stable_root.clone());
+                    Ok(())
+                })?;
+            }
             extracted_sets += 1;
-        }
-        drop(archive);
-        if delete_archives {
-            cleanup_extracted_archive(&archive_path);
+            drop(archive);
+            if delete_archives {
+                cleanup_extracted_archive(&archive_path, &managed_cache);
+            }
         }
         for (beatmap_id, map) in archive_maps {
             match beatmap_id {
@@ -729,163 +760,176 @@ pub(crate) fn install_downloads(
     })
 }
 
-/// 仅删除已成功解压的 `.osz` 文件；若其父目录是 OPP 专属临时下载缓存目录且已变空，
-/// 顺手移除该空目录，绝不删除桌面或用户自定义下载根目录中的其他文件。
-pub(super) fn cleanup_extracted_archive(archive_path: &Path) -> bool {
-    let is_osz = archive_path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("osz"));
-    if !is_osz || !archive_path.is_file() {
+/// 只清理专用缓存中的常规文件。保留缓存目录供后续下载批次与重试使用。
+pub(super) fn cleanup_extracted_archive(archive_path: &Path, managed_cache: &Path) -> bool {
+    let Some(cache_parent) = managed_cache
+        .parent()
+        .and_then(|path| path.canonicalize().ok())
+    else {
         return false;
-    }
-    if fs::remove_file(archive_path).is_err() {
+    };
+    let Some(cache_name) = managed_cache.file_name() else {
         return false;
-    }
-    if let Some(parent) = archive_path.parent()
-        && let Some(dir_name) = parent.file_name().and_then(|name| name.to_str())
-        && matches!(dir_name, ".opp-lazer-cache" | ".opp-stable-cache")
+    };
+    let in_cache = archive_path
+        .parent()
+        .and_then(|parent| parent.canonicalize().ok())
+        .is_some_and(|parent| parent == cache_parent.join(cache_name));
+    if !in_cache
+        || !archive_path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("osz"))
+        || !archive_path
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_file())
     {
-        // fs::remove_dir 仅在目录为空时成功，安全防误删。
-        let _ = fs::remove_dir(parent);
+        return false;
     }
-    true
+    fs::remove_file(archive_path).is_ok()
 }
 
-/// 批量解压曲包到指定 `Songs/` 目录后的汇总，供 `export_lazer_bundle` 复用。
+#[derive(Default)]
 pub(super) struct ExtractedArchiveBatch {
     pub(super) downloaded: HashMap<i32, DownloadedBeatmap>,
     pub(super) legacy_maps: Vec<DownloadedBeatmap>,
     pub(super) extracted_sets: usize,
-    pub(super) extracted_checksums: HashSet<String>,
-    pub(super) deleted_archives: usize,
+    pub(super) extracted_checksums: BTreeSet<String>,
+    pub(super) failures: Vec<String>,
 }
 
-/// 将一批 `.osz` 安全校验后解压进指定 `songs_root`（如 lazer 导出目录的 `Songs/`），
-/// 同时提取包内 `.osu` 的精确 MD5 供后续回填收藏夹与写出 `collection.db`。
-/// 单个损坏曲包会跳过而不中断整批导出；`delete_after_extract` 为真时在释放句柄后删除已解压的 `.osz`。
+impl ExtractedArchiveBatch {
+    pub(super) fn append(&mut self, batch: Self) {
+        self.downloaded.extend(batch.downloaded);
+        self.legacy_maps.extend(batch.legacy_maps);
+        self.extracted_sets += batch.extracted_sets;
+        self.extracted_checksums.extend(batch.extracted_checksums);
+        self.failures.extend(batch.failures);
+    }
+}
+
+/// Validate each archive independently, then materialize it in its own Songs directory.
 pub(super) fn extract_archives_for_bundle(
     songs_root: &Path,
     archive_paths: &[String],
-    delete_after_extract: bool,
 ) -> CommandResult<ExtractedArchiveBatch> {
-    if archive_paths.is_empty() {
-        return Ok(ExtractedArchiveBatch {
-            downloaded: HashMap::new(),
-            legacy_maps: Vec::new(),
-            extracted_sets: 0,
-            extracted_checksums: HashSet::new(),
-            deleted_archives: 0,
-        });
-    }
-    if archive_paths.len() > MAX_INSTALL_ARCHIVES {
-        return Err(CommandError::new(
-            "COLLECTION_ARCHIVE_LIMIT",
-            "单次最多处理 500 个曲包",
-        ));
-    }
     fs::create_dir_all(songs_root)?;
-
-    let mut downloaded = HashMap::<i32, DownloadedBeatmap>::new();
-    let mut legacy_maps = Vec::<DownloadedBeatmap>::new();
-    let mut extracted_sets = 0usize;
-    let mut extracted_checksums = HashSet::<String>::new();
-    let mut deleted_archives = 0usize;
-    let mut task_expanded_size = 0u64;
-    let never_cancel = AtomicBool::new(false);
-
-    for value in archive_paths {
-        let archive_path = PathBuf::from(value);
-        if !archive_path.is_file()
-            || !archive_path
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("osz"))
-        {
-            continue;
-        }
-        let Ok(meta) = fs::metadata(&archive_path) else {
-            continue;
-        };
-        if meta.len() > MAX_ARCHIVE_COMPRESSED_BYTES {
-            continue;
-        }
-        let Ok(archive_file) = fs::File::open(&archive_path) else {
-            continue;
-        };
-        let Ok(mut archive) = zip::ZipArchive::new(BufReader::new(archive_file)) else {
-            continue;
-        };
-        if archive.len() > MAX_ARCHIVE_FILES {
-            continue;
-        }
-        let mut archive_maps = Vec::<(Option<i32>, DownloadedBeatmap)>::new();
-        let mut archive_valid = true;
-        for index in 0..archive.len() {
-            let Ok(mut file) = archive.by_index(index) else {
-                archive_valid = false;
-                break;
-            };
-            task_expanded_size = task_expanded_size.saturating_add(file.size());
-            if task_expanded_size > MAX_INSTALL_EXPANDED_BYTES
-                || is_suspicious_compression_ratio(file.size(), file.compressed_size())
-            {
-                archive_valid = false;
-                break;
-            }
-            if !file.name().to_ascii_lowercase().ends_with(".osu") {
+    let mut batch = ExtractedArchiveBatch::default();
+    for path in archive_paths {
+        let maps = match extract_bundle_archive(songs_root, Path::new(path)) {
+            Ok(maps) => maps,
+            Err(error) => {
+                batch.failures.push(format!("{path}：{}", error.message));
                 continue;
             }
-            if file.size() > MAX_OSU_FILE_BYTES {
-                archive_valid = false;
-                break;
-            }
-            let mut map_bytes = Vec::with_capacity(file.size() as usize);
-            if (&mut file)
-                .take(MAX_OSU_FILE_BYTES + 1)
-                .read_to_end(&mut map_bytes)
-                .is_err()
-                || map_bytes.len() as u64 > MAX_OSU_FILE_BYTES
-            {
-                archive_valid = false;
-                break;
-            }
-            archive_maps.push(parse_archive_beatmap(&map_bytes));
-        }
-        if !archive_valid || archive_maps.is_empty() {
-            continue;
-        }
-        if extract_into_songs(
-            songs_root,
-            &archive_path,
-            &mut archive,
-            &archive_maps,
-            &never_cancel,
-        )? {
-            extracted_sets += 1;
-        }
-        drop(archive);
-        if delete_after_extract && cleanup_extracted_archive(&archive_path) {
-            deleted_archives += 1;
-        }
-        for (beatmap_id, map) in archive_maps {
-            extracted_checksums.insert(map.checksum.clone());
+        };
+        batch.extracted_sets += 1;
+        for (beatmap_id, map) in maps {
+            batch.extracted_checksums.insert(map.checksum.clone());
             match beatmap_id {
-                Some(beatmap_id) => {
-                    downloaded.insert(beatmap_id, map);
+                Some(id) => {
+                    batch.downloaded.insert(id, map);
                 }
-                None => legacy_maps.push(map),
+                None => batch.legacy_maps.push(map),
             }
         }
     }
+    Ok(batch)
+}
 
-    Ok(ExtractedArchiveBatch {
-        downloaded,
-        legacy_maps,
-        extracted_sets,
-        extracted_checksums,
-        deleted_archives,
-    })
+fn extract_bundle_archive(
+    songs_root: &Path,
+    path: &Path,
+) -> CommandResult<Vec<(Option<i32>, DownloadedBeatmap)>> {
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("osz"))
+        || fs::metadata(path)?.len() > MAX_ARCHIVE_COMPRESSED_BYTES
+    {
+        return Err(CommandError::new(
+            "INVALID_ARCHIVE",
+            "曲包格式或压缩体积不符合要求",
+        ));
+    }
+    let mut archive = zip::ZipArchive::new(BufReader::new(fs::File::open(path)?))
+        .map_err(|error| CommandError::new("INVALID_ARCHIVE", error.to_string()))?;
+    if archive.len() > MAX_ARCHIVE_FILES
+        || archive
+            .decompressed_size()
+            .is_none_or(|size| size > u128::from(MAX_INSTALL_EXPANDED_BYTES))
+    {
+        return Err(CommandError::new(
+            "INVALID_ARCHIVE",
+            "曲包的文件数或展开体积超出限制",
+        ));
+    }
+    let destination = tempfile::Builder::new()
+        .prefix("opp-set-")
+        .tempdir_in(songs_root)?;
+    let mut maps = Vec::new();
+    let mut expanded = 0u64;
+    for index in 0..archive.len() {
+        let mut file = archive
+            .by_index(index)
+            .map_err(|error| CommandError::new("INVALID_ARCHIVE", error.to_string()))?;
+        if is_suspicious_compression_ratio(file.size(), file.compressed_size()) {
+            return Err(CommandError::new(
+                "INVALID_ARCHIVE",
+                "曲包包含压缩比异常的文件",
+            ));
+        }
+        let relative = file
+            .enclosed_name()
+            .ok_or_else(|| CommandError::new("INVALID_ARCHIVE", "曲包包含无效的文件路径"))?;
+        if !relative.components().all(|component| {
+            matches!(component, std::path::Component::Normal(name) if !name.to_string_lossy().contains([':', '\\']))
+        }) {
+            return Err(CommandError::new("INVALID_ARCHIVE", "曲包包含无效的文件路径"));
+        }
+        let target = destination.path().join(relative);
+        if file.is_dir() {
+            fs::create_dir_all(target)?;
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let is_map = target
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("osu"));
+        let remaining = MAX_INSTALL_EXPANDED_BYTES - expanded;
+        let max_bytes = if is_map {
+            remaining.min(MAX_OSU_FILE_BYTES)
+        } else {
+            remaining
+        };
+        if file.size() > max_bytes {
+            return Err(CommandError::new("INVALID_ARCHIVE", "曲包展开体积超出限制"));
+        }
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)?;
+        let written = std::io::copy(&mut file.by_ref().take(max_bytes + 1), &mut output)?;
+        if written > max_bytes || written != file.size() {
+            return Err(CommandError::new(
+                "INVALID_ARCHIVE",
+                "曲包文件体积与记录不符",
+            ));
+        }
+        expanded += written;
+        if is_map {
+            drop(output);
+            maps.push(parse_archive_beatmap(&fs::read(target)?));
+        }
+    }
+    if maps.is_empty() {
+        return Err(CommandError::new(
+            "INVALID_ARCHIVE",
+            "曲包中没有 .osu 谱面文件",
+        ));
+    }
+    let _ = destination.keep();
+    Ok(maps)
 }
 
 /// 将已解析曲包中的精确 MD5 与元数据回填到所选收藏夹条目。

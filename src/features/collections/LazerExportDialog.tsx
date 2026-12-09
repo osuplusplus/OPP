@@ -54,7 +54,7 @@ export function LazerExportDialog({
   return (
     <AppDialog
       closeDisabled={busy}
-      description="谱面会一并打包进导出目录。lazer 的设置向导会先导入谱面，再按名称合并收藏夹。"
+      description="将在所选位置创建新的导入目录，并一并打包谱面。lazer 的设置向导会先导入谱面，再按名称合并收藏夹。"
       footer={
         <>
           <Button disabled={busy} onClick={onCancel} variant="ghost">取消</Button>

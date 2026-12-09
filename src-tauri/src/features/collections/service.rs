@@ -3,7 +3,7 @@
 //! 分片存放在 `collections-data/` 下，写入一律走临时文件与备份回滚。
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -62,6 +62,9 @@ pub(super) struct CollectionFile {
     /// 防止合并时把用户刚删除的收藏夹复活；写回成功后清空。
     #[serde(default)]
     pub(super) pending_stable_deletions: Vec<String>,
+    /// Stable 安装目录中已有新解压的谱面，等待下次写回时重建索引。
+    #[serde(default)]
+    pub(super) pending_stable_rebuilds: BTreeSet<PathBuf>,
 }
 
 /// 缓存的单个 MD5 存在性结论；`scan_at` 与当前扫描时间一致时才可信。
@@ -204,6 +207,7 @@ impl CollectionService {
             refreshed_at: file.refreshed_at.clone(),
             lazer_snapshot_path: file.lazer_snapshot_path.clone(),
             pending_stable_deletions: file.pending_stable_deletions.clone(),
+            pending_stable_rebuilds: file.pending_stable_rebuilds.clone(),
             ..Default::default()
         };
         let collection_bytes = serde_json::to_vec_pretty(&durable)?;

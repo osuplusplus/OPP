@@ -9,6 +9,7 @@ pub(crate) mod providers;
 mod queue;
 mod tools;
 pub use queue::*;
+pub(crate) use tools::MAX_BATCH_ITEMS;
 
 // 背景图缓存实例由 `AppState` 持有，这里仅向 crate 内导出类型。
 pub(crate) use artwork_cache::OnlineArtworkCache;

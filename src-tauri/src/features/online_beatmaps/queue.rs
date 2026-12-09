@@ -549,7 +549,6 @@ async fn execute(
             )
         }
     };
-    let mut total_extracted_sets = 0usize;
     result.total = items.len();
     if !items.is_empty() && !cancel.load(Ordering::Relaxed) {
         let destination: PathBuf = if destination.trim().is_empty() {
@@ -628,13 +627,13 @@ async fn execute(
                         folders,
                         batch.completed_paths,
                         delete_archives,
+                        rebuild_osu_db,
                         &state,
                         &cancel,
                         &report,
                     )
                 })
                 .await??;
-                total_extracted_sets += installed.extracted_sets;
                 unresolved_entries = installed.unresolved_entries;
                 update(app, id, |job| job.imported += installed.installed_sets);
             } else if let Some(client) = client {
@@ -680,14 +679,13 @@ async fn execute(
         }
     }
     if write_back && begin_write(app, id, cancel) {
-        let should_rebuild = rebuild_osu_db && total_extracted_sets > 0;
-        let mut outcome = write_stable(app, should_rebuild, launch_stable).await;
+        let mut outcome = write_stable(app, launch_stable).await;
         if outcome
             .as_ref()
             .is_err_and(|error| error.code == "COLLECTION_CONFLICT")
         {
             collections::refresh_impl(LocalClient::Stable, &state).await?;
-            outcome = write_stable(app, should_rebuild, launch_stable).await;
+            outcome = write_stable(app, launch_stable).await;
         }
         match outcome {
             Ok(written) => {
@@ -748,12 +746,11 @@ pub(crate) fn complete_deferred_writes(app: &AppHandle, written: usize) {
 
 async fn write_stable(
     app: &AppHandle,
-    rebuild_osu_db: bool,
     launch_stable: bool,
 ) -> CommandResult<collections::CollectionWriteResult> {
     let handle = app.clone();
     blocking_io("write_collection_downloads", move || {
-        collections::write_stable_for_download(&handle.state(), rebuild_osu_db, launch_stable)
+        collections::write_stable_for_download(&handle.state(), false, launch_stable)
     })
     .await?
 }

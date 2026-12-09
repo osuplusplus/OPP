@@ -157,7 +157,7 @@ export function usePlaylistImport(ruleset: Ruleset) {
    * 仅真实发起网络请求时递增 `requestCount`；失败时移除缓存条目，不阻断后续重试。
    */
   const executeQuery = useCallback(
-    async (query: OnlineBeatmapSearchQuery): Promise<OnlineBeatmapset[]> => {
+    async (query: OnlineBeatmapSearchQuery, token: number): Promise<OnlineBeatmapset[]> => {
       const key = queryCacheKey(query);
       const cached = queryCacheRef.current.get(key);
       if (cached) return cached;
@@ -165,14 +165,20 @@ export function usePlaylistImport(ruleset: Ruleset) {
       const pending = desktopApi
         .searchOnlineBeatmapsets(query)
         .then((page) => {
-          requestRef.current += 1;
-          setRequestCount(requestRef.current);
+          if (token === runRef.current) {
+            requestRef.current += 1;
+            setRequestCount(requestRef.current);
+          }
           return page.beatmapsets ?? [];
         })
         .catch((caught) => {
-          requestRef.current += 1;
-          setRequestCount(requestRef.current);
-          queryCacheRef.current.delete(key);
+          if (token === runRef.current) {
+            requestRef.current += 1;
+            setRequestCount(requestRef.current);
+          }
+          if (queryCacheRef.current.get(key) === pending) {
+            queryCacheRef.current.delete(key);
+          }
           throw caught;
         });
 
@@ -202,7 +208,8 @@ export function usePlaylistImport(ruleset: Ruleset) {
         for (;;) {
           if (token !== runRef.current || stopRef.current) return;
           try {
-            const beatmapsets = await executeQuery(plan.query);
+            const beatmapsets = await executeQuery(plan.query, token);
+            if (token !== runRef.current || stopRef.current) return;
             failureRef.current = 0;
             rateLimitRef.current = 0;
             for (const set of beatmapsets) {
@@ -215,7 +222,6 @@ export function usePlaylistImport(ruleset: Ruleset) {
               { statusScope: active.statusScope },
             );
             if (confident) {
-              if (token !== runRef.current) return;
               setRows((current) =>
                 applySearchResult(current, row.key, collected, { statusScope: active.statusScope }),
               );
@@ -223,6 +229,7 @@ export function usePlaylistImport(ruleset: Ruleset) {
             }
             break;
           } catch (caught) {
+            if (token !== runRef.current || stopRef.current) return;
             lastError = caught;
             const message = errorMessage(caught);
             if (isRateLimitError(message)) {
@@ -277,7 +284,7 @@ export function usePlaylistImport(ruleset: Ruleset) {
   const searchAll = useCallback(
     async (initial: PlaylistRow[], token: number) => {
       await runPool(initial, SEARCH_CONCURRENCY, async (row) => {
-        if (token !== runRef.current) return;
+        if (token !== runRef.current || stopRef.current) return;
         setRows((current) => markRowSearching(current, row.key));
         await searchOne(row, token);
       });

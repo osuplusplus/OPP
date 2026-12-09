@@ -1,14 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ModeProvider } from "../../app/ModeContext";
 import { desktopApi } from "../../shared/lib/tauri";
-import type { OnlineBeatmapset } from "../../shared/types/osu";
+import type { OnlineBeatmapSearchResponse, OnlineBeatmapset } from "../../shared/types/osu";
 import { PlaylistImportProvider } from "./PlaylistImportContext";
 import PlaylistImportPage from "./PlaylistImportPage";
+import { usePlaylistImport } from "./usePlaylistImport";
 
 const duplicity: OnlineBeatmapset = {
   id: 1,
@@ -539,4 +540,25 @@ describe("PlaylistImportPage", () => {
       ruleset: null,
     }));
   });
+});
+
+it("ignores late rate-limit responses after starting a new playlist", async () => {
+  const rejectOld: ((error: Error) => void)[] = [];
+  const search = vi.spyOn(desktopApi, "searchOnlineBeatmapsets").mockImplementation(() => {
+    if (rejectOld.length === 3) return Promise.resolve({ beatmapsets: [duplicity] });
+    return new Promise<OnlineBeatmapSearchResponse>((_, reject) => { rejectOld.push(reject); });
+  });
+  const { result } = renderHook(() => usePlaylistImport("osu"));
+  act(() => {
+    void result.current.start("Obsidian Dawn - First Artist\nVelvet Horizon - Second Artist\nMarble Garden - Third Artist");
+  });
+  await waitFor(() => expect(search).toHaveBeenCalledTimes(3));
+  await act(async () => {
+    result.current.cancel();
+    const fresh = result.current.start("Duplicity Shade - HyuN feat. Sennzai");
+    for (const reject of rejectOld) reject(new Error("HTTP 429"));
+    await fresh;
+  });
+  expect(result.current.stopReason).toBeNull();
+  expect(result.current.rows[0]?.selected?.beatmapset.id).toBe(duplicity.id);
 });

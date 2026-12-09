@@ -18,13 +18,12 @@ import { AppDialog } from "../../shared/components/AppDialog";
 import { APP_TIME_ZONE } from "../../shared/lib/format";
 import { CollectionExplorer } from "./CollectionExplorer";
 import { ImportRulesetPicker } from "./ImportRulesetPicker";
-import { ALL_IMPORT_RULESETS, readImportRulesets, writeImportRulesets } from "./importRuleset";
+import { readImportRulesets, writeImportRulesets } from "./importRuleset";
 import { LazerExportDialog, type LazerExportOptions } from "./LazerExportDialog";
 import { RefreshPreviewDialog, type PendingCollectionRefresh } from "./RefreshPreviewDialog";
 import { StableExportDialog, type StableExportOptions } from "./StableExportDialog";
 import { desktopApi } from "../../shared/lib/tauri";
 import type {
-  BeatmapDownloadResult,
   CollectionSharePreview,
   CommandError,
   Ruleset,
@@ -222,7 +221,6 @@ export function CollectionsPage() {
       folderIds: [folderId],
       writeBack: true,
       rulesets: importRulesets,
-      deleteArchives: true,
       rebuildOsuDb: true,
     });
   }, [collections.data?.folders, importRulesets]);
@@ -276,7 +274,6 @@ export function CollectionsPage() {
           folderIds: imported.then((folder) => [folder.id]),
           writeBack: true,
           rulesets: importRulesets,
-          deleteArchives: true,
           rebuildOsuDb: true,
         });
         await Promise.all([imported, confirmation]);
@@ -295,7 +292,6 @@ export function CollectionsPage() {
     folderIds: (collections.data?.folders ?? []).filter((folder) => folder.source !== "lazer" && folder.stable_sync !== false).map((folder) => folder.id),
     writeBack: true,
     rulesets: importRulesets,
-    deleteArchives: true,
     rebuildOsuDb: true,
   });
   // 一键补齐并写回 osu!stable：直接把所选收藏夹、补齐模式、自动删 .osz、重建 osu!.db 与自动启动参数
@@ -333,9 +329,8 @@ export function CollectionsPage() {
         } else if (done.write_deferred) {
           setNotice(`已解压 ${done.imported} 个曲包进 Songs；检测到 osu!stable 正在运行，将在游戏退出后自动写回 collection.db。`);
         } else {
-          const cleanupHint = options.deleteArchives && done.imported > 0 ? "并清理临时 .osz" : "";
           const launchHint = options.autoLaunch ? "，已自动启动 osu!stable" : "";
-          setNotice(`已写回 ${done.written_folders ?? folderIds.length} 个收藏夹，导入 ${done.imported} 个曲包${cleanupHint}${launchHint}。`);
+          setNotice(`已写回 ${done.written_folders ?? folderIds.length} 个收藏夹，导入 ${done.imported} 个曲包${launchHint}。`);
         }
       });
     } catch (caught) {
@@ -344,62 +339,28 @@ export function CollectionsPage() {
       setBusy(false);
     }
   };
-  // 导出给 osu!lazer：可选自动下载缺失谱面到导出目录内临时缓存 .opp-lazer-cache（绝不污染桌面），
-  // 解压进导出目录 Songs/、回填精确 MD5、自动清理 .osz 并生成 lazer 设置向导可直接导入的目录结构。
   const exportToLazer = async (folderIds: string[], options: LazerExportOptions) => {
     setLazerExportOpen(false);
-    const directory = await open({ directory: true, multiple: false });
-    if (typeof directory !== "string") return;
     setBusy(true);
     try {
-      const archivePaths: string[] = [];
-      const downloadFailures: BeatmapDownloadResult["failures"] = [];
-      let rulesetEmpty = false;
-      if (options.downloadMissing && importRulesets.length > 0) {
-        setNotice("正在检查要导出到 lazer 的缺失谱面…");
-        const items = await desktopApi.getCollectionDownloadItems(folderIds, importRulesets);
-        const selectedMissingCount = (collections.data?.folders ?? [])
-          .filter((folder) => folderIds.includes(folder.id))
-          .reduce((sum, folder) => sum + folder.missing_count, 0);
-        rulesetEmpty = importRulesets.length < ALL_IMPORT_RULESETS.length && selectedMissingCount > 0 && items.length === 0;
-        if (items.length > 0) {
-          const settings = await desktopApi.getSettings();
-          const trimmedDir = directory.replace(/[\\/]+$/, "");
-          const destination = options.deleteArchives
-            ? `${trimmedDir}\\.opp-lazer-cache`
-            : (settings.beatmap_download_directory || `${trimmedDir}\\.opp-lazer-cache`);
-          const BATCH_LIMIT = 500;
-          setNotice(`正在下载 ${items.length} 个缺失曲包，准备打包到 lazer 导出目录…`);
-          for (let offset = 0; offset < items.length; offset += BATCH_LIMIT) {
-            const download = await desktopApi.downloadOnlineBeatmapsets({
-              destination,
-              provider: resolveDefaultDownloadProvider(settings),
-              overwrite: false,
-              include_video: settings.include_video_in_beatmap_downloads,
-              open_after_download: false,
-              items: items.slice(offset, offset + BATCH_LIMIT),
-            });
-            downloadFailures.push(...download.failures);
-            archivePaths.push(...(download.completed_paths ?? []));
-          }
-        }
-        setNotice("正在解压曲包并生成 lazer 导入目录…");
-      }
-      const result = await desktopApi.exportLazerBundle(
-        directory,
-        folderIds,
-        archivePaths.length ? archivePaths : undefined,
-        options.deleteArchives,
-      );
-      if (archivePaths.length > 0) {
-        await changed();
-      }
-      const cleanupHint = options.deleteArchives && archivePaths.length > 0 ? "，并已自动清理临时 .osz 曲包" : "";
-      const rulesetHint = rulesetEmpty ? "；所选模式下没有需要补齐的谱面" : "";
-      const failedHint = downloadFailures.length > 0 ? `；${downloadFailures.length} 个曲包下载失败` : "";
-      const missingHint = result.missing_maps > 0 ? `；另有 ${result.missing_maps} 个难度在本地找不到谱面文件` : "";
+      const directory = await open({ directory: true, multiple: false });
+      if (typeof directory !== "string") return;
+      setNotice("正在打包收藏夹和谱面…");
+      const settings = options.downloadMissing ? await desktopApi.getSettings() : undefined;
+      const result = await desktopApi.exportLazerBundle(directory, folderIds, options.deleteArchives, settings ? {
+        rulesets: importRulesets,
+        provider: resolveDefaultDownloadProvider(settings),
+        includeVideo: settings.include_video_in_beatmap_downloads,
+        archiveDirectory: settings.beatmap_download_directory || undefined,
+      } : undefined);
+      if (options.downloadMissing) void changed();
+      const { download_failures: downloads, archive_failures: archives } = result;
+      const downloadHint = downloads.length ? `；下载有 ${downloads.length} 项失败（${downloads[0]}）` : "";
+      const archiveHint = archives.length ? `；${archives.length} 个曲包解压失败（${archives[0]}）` : "";
+      const missingHint = result.missing_maps ? `；${result.missing_maps} 个难度未找到对应文件` : "";
+      const skippedHint = result.skipped_entries ? `；${result.skipped_entries} 个条目缺少 MD5` : "";
       setNotice(
-        `已导出 ${result.written_folders} 个收藏夹并打包 ${result.copied_sets} 个谱面集到 ${result.directory}${cleanupHint}${rulesetHint}${failedHint}${missingHint}。下一步：打开 osu!lazer → 设置 → 运行设置向导 → 从之前的 osu! 安装导入，选择该目录即可。`,
+        `已导出 ${result.written_folders} 个收藏夹和 ${result.copied_sets} 个谱面集到 ${result.directory}${downloadHint}${archiveHint}${missingHint}${skippedHint}。请在 osu!lazer 设置向导中选择此目录。`,
       );
     } catch (caught) {
       setNotice((caught as CommandError).message ?? String(caught));

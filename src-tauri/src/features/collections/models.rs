@@ -246,6 +246,8 @@ pub struct LazerExportResult {
     pub copied_sets: usize,
     /// 本地索引里找不到文件、因而没有随行的谱面数量（按难度计）。
     pub missing_maps: usize,
+    pub download_failures: Vec<String>,
+    pub archive_failures: Vec<String>,
     pub directory: String,
 }
 

@@ -18,23 +18,14 @@ vi.mock("../../shared/lib/tauri", async (original) => {
     listCollectionSummaries: vi.fn().mockResolvedValue({ folders: [], sources: [] }),
     previewCollectionRefresh: vi.fn().mockRejectedValue({ code: "COLLECTION_SOURCE_UNAVAILABLE", message: "未配置 osu!lazer 数据目录" }),
     refreshCollectionSummaries: vi.fn().mockResolvedValue({ folders: [], sources: [] }),
-    getCollectionDownloadItems: vi.fn().mockResolvedValue([]),
-    downloadOnlineBeatmapsets: vi.fn().mockResolvedValue({
-      destination: "D:\\lazer-export\\.opp-lazer-cache",
-      total: 0,
-      completed: 0,
-      skipped: 0,
-      failed: 0,
-      cancelled: false,
-      failures: [],
-      completed_paths: [],
-    }),
     exportLazerBundle: vi.fn().mockResolvedValue({
       written_folders: 1,
       skipped_entries: 0,
       copied_sets: 1,
       missing_maps: 0,
-      directory: "D:\\lazer-export",
+      download_failures: [],
+      archive_failures: [],
+      directory: "D:\\lazer-export\\OPP-lazer-import-fixture",
     }),
     getSettings: vi.fn().mockResolvedValue({
       beatmap_download_directory: "C:\\Users\\Player\\Desktop",
@@ -158,25 +149,21 @@ it("updates the same OPP card with both client statuses when the collection data
   client.clear();
 });
 
-it("exports to lazer via isolated temp cache and deletes archives by default", async () => {
+it("passes the lazer backup and download options to the native export", async () => {
   const folder: CollectionFolderSummary = {
     id: "f1", name: "网易云歌单", creator: "op", source: "opp", read_only: false, pending_write: true,
     entry_count: 4, missing_count: 2, beatmapset_count: 2, revision: 1,
   };
   vi.mocked(desktopApi.listCollectionSummaries).mockResolvedValue({ folders: [folder], sources: [] });
-  vi.mocked(open).mockResolvedValueOnce("D:\\lazer-export");
-  vi.mocked(desktopApi.getCollectionDownloadItems).mockResolvedValueOnce([
-    { beatmapset_id: 500, artist: "Artist", title: "Track" },
-  ]);
-  vi.mocked(desktopApi.downloadOnlineBeatmapsets).mockResolvedValueOnce({
-    destination: "D:\\lazer-export\\.opp-lazer-cache",
-    total: 1,
-    completed: 1,
-    skipped: 0,
-    failed: 0,
-    cancelled: false,
-    failures: [],
-    completed_paths: ["D:\\lazer-export\\.opp-lazer-cache\\500 Artist - Track.osz"],
+  vi.mocked(open).mockResolvedValueOnce("/home/player/export");
+  vi.mocked(desktopApi.exportLazerBundle).mockResolvedValueOnce({
+    written_folders: 1,
+    skipped_entries: 0,
+    copied_sets: 1,
+    missing_maps: 2,
+    download_failures: [],
+    archive_failures: ["曲包已损坏"],
+    directory: "/home/player/export/OPP-lazer-import-fixture",
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<QueryClientProvider client={client}><MemoryRouter><CollectionsPage /></MemoryRouter></QueryClientProvider>);
@@ -185,15 +172,17 @@ it("exports to lazer via isolated temp cache and deletes archives by default", a
   expect(await screen.findByText("选择要导出到 lazer 的收藏夹")).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "选择导出目录" }));
   await waitFor(() => expect(desktopApi.exportLazerBundle).toHaveBeenCalledWith(
-    "D:\\lazer-export",
+    "/home/player/export",
     ["f1"],
-    ["D:\\lazer-export\\.opp-lazer-cache\\500 Artist - Track.osz"],
     true,
+    {
+      rulesets: ["osu", "taiko", "fruits", "mania"],
+      provider: "sayobot",
+      includeVideo: false,
+      archiveDirectory: "C:\\Users\\Player\\Desktop",
+    },
   ));
-  expect(desktopApi.downloadOnlineBeatmapsets).toHaveBeenCalledWith(expect.objectContaining({
-    destination: "D:\\lazer-export\\.opp-lazer-cache",
-  }));
-  expect(await screen.findByText(/并已自动清理临时 \.osz 曲包/)).toBeInTheDocument();
+  expect(await screen.findByText(/OPP-lazer-import-fixture.*1 个曲包解压失败.*2 个难度未找到对应文件/)).toBeInTheDocument();
   client.clear();
 });
 

@@ -58,11 +58,11 @@ fn note_lane(note: &str, keys: usize) -> Result<usize, &'static str> {
         return Err(INVALID_NOTE);
     }
     if kind == 128
-        && !params
+        && params
             .split(':')
             .next()
             .and_then(|field| field.trim().parse::<i32>().ok())
-            .is_some_and(|end| end >= time)
+            .is_none_or(|end| end < time)
     {
         return Err(INVALID_NOTE);
     }

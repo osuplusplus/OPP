@@ -54,14 +54,19 @@ export const collectionsApi = {
   exportLazerBundle: (
     directory: string,
     folderIds: string[],
-    archivePaths?: string[],
-    deleteArchives?: boolean,
+    deleteArchives: boolean,
+    download?: {
+      rulesets: Ruleset[];
+      provider: string;
+      includeVideo: boolean;
+      archiveDirectory?: string;
+    },
   ) =>
     call<LazerExportResult>("export_lazer_bundle", {
       directory,
       folderIds,
-      archivePaths,
       deleteArchives,
+      download,
     }),
 
   getCollectionBackupStatus: (client: OsuClient) => call<CollectionBackupStatus>("get_collection_backup_status", { client }),

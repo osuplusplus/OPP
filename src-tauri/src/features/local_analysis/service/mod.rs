@@ -1344,7 +1344,7 @@ impl LocalAnalysisService {
             let name = file.filename.trim();
             // 清单文件名来自 osz 的原始条目；防御性排除带分隔符的名字，
             // 避免写出物化目录之外。
-            if name.is_empty() || name.contains(['/', '\\']) {
+            if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', ':']) {
                 continue;
             }
             // 内容哈希与谱面一致的清单条目即 .osu 本体，记下其原始文件名。
@@ -1444,36 +1444,6 @@ impl LocalAnalysisService {
                 IndexedData::Beatmap { summary, .. } => Some(summary.clone()),
                 _ => None,
             }))
-    }
-
-    /// 按 MD5 批量取谱面文件的物理路径，用于把本地谱面复制到导出目录。
-    ///
-    /// 与 `find_beatmaps_by_md5` 共用同一份索引，区别只是返回文件路径而不是摘要；
-    /// 查不到的 MD5 不会出现在结果里，调用方按「缺失」处理。
-    pub fn beatmap_paths_by_md5(
-        &self,
-        client: LocalClient,
-        checksums: &BTreeSet<String>,
-    ) -> CommandResult<BTreeMap<String, String>> {
-        if checksums.is_empty() {
-            return Ok(BTreeMap::new());
-        }
-        let index = self.require_current_index(client)?;
-        let found = checksums
-            .iter()
-            .filter_map(|checksum| {
-                let position = index.beatmap_md5_lookup.get(checksum)?;
-                let entry = index.entries.get(*position)?;
-                let IndexedData::Beatmap { .. } = &entry.data else {
-                    return None;
-                };
-                Some((
-                    checksum.clone(),
-                    entry.physical_path.to_string_lossy().into_owned(),
-                ))
-            })
-            .collect::<BTreeMap<_, _>>();
-        Ok(found)
     }
 
     /// Resolves a collection of stable MD5 hashes in one pass over the local
@@ -3235,7 +3205,7 @@ SliderTickRate:1
                 modified_ms: 0,
             },
             content_hash: Some(beatmap_hash.into()),
-            beatmap_md5: None,
+            beatmap_md5: Some(format!("{:x}", Md5::digest(OSU_FIXTURE.as_bytes()))),
             lazer_files: Some(vec![
                 lazer_realm::LazerRealmFile {
                     filename: "Artist - Title (Mapper).osu".into(),
@@ -3294,6 +3264,30 @@ SliderTickRate:1
             .beatmap_file_path(LocalClient::Lazer, &parsed.summary.resource.resource_id)
             .expect("path again");
         assert_eq!(again, path.to_string_lossy());
+
+        let output = tempfile::tempdir().expect("bundle Songs");
+        let checksum = format!("{:x}", Md5::digest(OSU_FIXTURE.as_bytes()));
+        let (sets, exported) = crate::features::collections::copy_local_beatmaps(
+            &service,
+            output.path(),
+            &BTreeSet::from([checksum.clone()]),
+        );
+        assert_eq!(sets, 1);
+        assert_eq!(exported, BTreeSet::from([checksum]));
+        let bundled_set = fs::read_dir(output.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(
+            fs::read(bundled_set.join("audio.mp3")).unwrap(),
+            b"fake audio"
+        );
+        assert_eq!(
+            fs::read(bundled_set.join("Artist - Title (Mapper).osu")).unwrap(),
+            OSU_FIXTURE.as_bytes()
+        );
     }
 
     /// lazer 音频按 Realm 哈希直接取 blob，不物化整个谱面集目录。
