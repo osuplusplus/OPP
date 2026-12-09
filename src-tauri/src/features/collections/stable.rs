@@ -7,6 +7,7 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fs,
+    io::Write,
     path::{Path, PathBuf},
     sync::atomic::Ordering,
 };
@@ -31,6 +32,7 @@ use crate::{
         game_session::get_game_status,
         local_analysis::{LocalBeatmapSummary, LocalClient},
     },
+    infrastructure::logging::global as logger_global,
     state::AppState,
 };
 
@@ -289,7 +291,8 @@ pub async fn get_collection_sync_status(app: AppHandle) -> CommandResult<Collect
             .iter()
             .any(|folder| folder.participates_in_stable() && folder.pending_write)
             // 待落库的删除同样算作待写回：全局监视器据此在游戏退出后补写。
-            || !file.pending_stable_deletions.is_empty();
+            || !file.pending_stable_deletions.is_empty()
+            || path.parent().is_some_and(|root| file.pending_stable_rebuilds.contains(root));
         let game_changed = file.stable_fingerprint.as_deref().unwrap_or("") != current_fingerprint;
         let mut downloadable_sets = HashSet::new();
         let mut missing_unresolved_count = 0;
@@ -985,27 +988,191 @@ pub(super) fn write_stable_db(state: &AppState) -> CommandResult<CollectionWrite
     })
 }
 
+/// 安全备份并移走 `<stable_root>/osu!.db`（备份为 `osu!.db.opp-bak`），
+/// 迫使 osu!stable 下次启动时执行一次完整全量 `Songs/` 重建扫描，避免程序直接解压的
+/// 新曲包目录出现「扫入 folderCount 但不入 beatmapCount 导致收藏夹判空」（缺陷 B）。
+/// 仅在本次确有新曲包解压进 `Songs/` 且游戏未运行时调用；不影响分数库 `scores.db`。
+pub(super) fn stage_osu_db_for_rebuild(stable_root: &Path) -> CommandResult<bool> {
+    let db_path = stable_root.join("osu!.db");
+    if !db_path.is_file() {
+        return Ok(false);
+    }
+    let backup_path = stable_root.join("osu!.db.opp-bak");
+    fs::rename(&db_path, &backup_path)?;
+    Ok(true)
+}
+
 /// Tauri 命令：把参与 stable 同步的收藏夹写回 `collection.db`。
 /// 前置校验：游戏运行中拒绝；其余逻辑见 `write_stable_db`。
+/// 可选参数：
+/// - `rebuild_osu_db`：本次新解压曲包进 `Songs/` 后置为 `true`，备份移走 `osu!.db` 触发全量入库；
+/// - `launch_stable`：写回完成后自动启动 osu!stable 完成入库与加载。
 #[tauri::command(async)]
 pub fn write_stable_collections(
+    rebuild_osu_db: Option<bool>,
+    launch_stable: Option<bool>,
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> CommandResult<CollectionWriteResult> {
     ensure_collection_task_active(&state)?;
-    let written = write_stable_for_download(&state)?;
+    let written = write_stable_for_download(
+        &state,
+        rebuild_osu_db.unwrap_or(false),
+        launch_stable.unwrap_or(false),
+    )?;
     crate::features::online_beatmaps::complete_deferred_writes(&app, written.written_folders);
     Ok(written)
 }
 
-pub(crate) fn write_stable_for_download(state: &AppState) -> CommandResult<CollectionWriteResult> {
+pub(crate) fn write_stable_for_download(
+    state: &AppState,
+    rebuild_osu_db: bool,
+    launch_stable: bool,
+) -> CommandResult<CollectionWriteResult> {
+    let mut span =
+        logger_global().map(|logger| logger.operation("collections", "write_stable_collections"));
     if stable_game_running(state)? {
         return Err(CommandError::new(
             "GAME_RUNNING",
             "请关闭 osu!stable 后再写回收藏夹",
         ));
     }
-    write_stable_db(state)
+    let path = stable_path(state)?;
+    let stable_root = path.parent().map(Path::to_path_buf);
+    let result = write_stable_db(state)?;
+
+    let mut rebuilt = false;
+    if let Some(root) = stable_root.as_deref() {
+        if rebuild_osu_db {
+            state.collections.update(|file| {
+                file.pending_stable_rebuilds.insert(root.to_path_buf());
+                Ok(())
+            })?;
+        }
+        if state
+            .collections
+            .value
+            .lock()?
+            .pending_stable_rebuilds
+            .contains(root)
+        {
+            rebuilt = state.collections.update(|file| {
+                if !file.pending_stable_rebuilds.contains(root) {
+                    return Ok(false);
+                }
+                if stable_game_running(state)? {
+                    return Err(CommandError::new(
+                        "GAME_RUNNING",
+                        "请关闭 osu!stable 后再重建索引",
+                    ));
+                }
+                let rebuilt = stage_osu_db_for_rebuild(root)?;
+                file.pending_stable_rebuilds.remove(root);
+                Ok(rebuilt)
+            })?;
+        }
+    }
+
+    let mut launched = false;
+    if launch_stable
+        && let Some(root) = stable_root.as_deref()
+        && let Some(exe) =
+            crate::features::game_session::executable(LocalClient::Stable, &root.to_string_lossy())
+    {
+        let mut command = std::process::Command::new(&exe);
+        command.current_dir(root);
+        match command.spawn() {
+            Ok(_) => launched = true,
+            Err(error) => {
+                if let Some(ref s) = span {
+                    s.warn(
+                        format!("写回成功但自动启动 osu!stable 失败：{error}"),
+                        Some(serde_json::json!({ "executable": exe.display().to_string() })),
+                    );
+                }
+            }
+        }
+    }
+
+    if let Some(ref mut s) = span {
+        s.finish_ok(Some(serde_json::json!({
+            "written_folders": result.written_folders,
+            "skipped_entries": result.skipped_entries,
+            "rebuilt_osu_db": rebuilt,
+            "launched_stable": launched,
+        })));
+    }
+    Ok(result)
+}
+
+/// 写出 lazer 设置导向需要的三个文件：`collection.db` 与两个空 cfg。
+///
+/// lazer 用「目录里有没有配置文件」判断这是不是一个 osu! 安装目录；社区实现
+/// 分别用过 `osu!.import.cfg` 与 `osu!.user.cfg`，两个都写，覆盖两种检查。
+pub(super) fn write_lazer_import_files(db: &StableDb, target: &Path) -> CommandResult<()> {
+    fs::File::create_new(target.join("collection.db"))?.write_all(&encode_stable_db(db)?)?;
+    fs::File::create_new(target.join("osu!.import.cfg"))?;
+    fs::File::create_new(target.join("osu!.user.cfg"))?;
+    Ok(())
+}
+
+/// 校验并归一化导出目录：空值或真实 osu! 游戏安装目录均直接拒绝，防止覆盖游戏本体数据。
+pub(super) fn resolve_lazer_export_dir(directory: &str) -> CommandResult<PathBuf> {
+    let trimmed = directory.trim();
+    if trimmed.is_empty() {
+        return Err(CommandError::new("INVALID_DIRECTORY", "请选择一个导出目录"));
+    }
+    let path = PathBuf::from(trimmed);
+    if path.join("osu!.exe").is_file() || path.join("client.realm").is_file() {
+        return Err(CommandError::new(
+            "INVALID_DIRECTORY",
+            "请在 osu! 安装目录之外选择导出位置。",
+        ));
+    }
+    Ok(path)
+}
+
+/// 只保留 `folder_ids` 指定的收藏夹，构造待导出的 `StableDb` 并取出全部校验和。
+///
+/// 导出给 lazer 生成的是独立离线导入包，不触碰 osu!stable 的同步状态，因此按用户
+/// 显式勾选的 `folder_ids` 原样写入，不因 `stable_sync == false`（赛事图池）或
+/// `source == Lazer`（跨机打包迁移）而静默丢弃收藏夹。
+pub(super) fn selected_stable_db(
+    file: &super::service::CollectionFile,
+    folder_ids: &[String],
+) -> (StableDb, usize, BTreeSet<String>) {
+    let wanted = folder_ids
+        .iter()
+        .map(String::as_str)
+        .collect::<HashSet<_>>();
+    let (db, skipped_entries) = folders_to_stable_db(
+        file.stable_version.unwrap_or(20200101),
+        file.folders
+            .iter()
+            .filter(|folder| wanted.contains(folder.id.as_str())),
+    );
+    let checksums = db
+        .folders
+        .iter()
+        .flat_map(|collection| collection.checksums.iter().cloned())
+        .collect::<BTreeSet<_>>();
+    (db, skipped_entries, checksums)
+}
+
+/// 递归复制谱面集目录内容，保留原始文件名与相对布局。
+pub(super) fn copy_directory(source: &Path, target: &Path) -> CommandResult<()> {
+    fs::create_dir_all(target)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let destination = target.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_directory(&entry.path(), &destination)?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), &destination)?;
+        }
+    }
+    Ok(())
 }
 
 /// Tauri 命令：让指定收藏夹开始参与 `collection.db` 写回。
@@ -1018,19 +1185,29 @@ pub async fn enable_collection_stable_sync(folder_id: String, app: AppHandle) ->
     .await?
 }
 
-/// 从内部状态构造待写回的 `StableDb`：空校验和的条目跳过并计数，版本号沿用解析值。
-/// 同名文件夹合并为单个收藏夹：osu! 按名称索引收藏夹，collection.db 中出现
-/// 重复名称时游戏会在该条目处中断加载，此项及其后的收藏夹全部丢失；
-/// 合并时成员按校验和取并集，保留首次出现顺序。
+/// 从内部状态构造待写回 osu!stable 的 `StableDb`：仅包含参与 Stable 同步的文件夹，
+/// 空校验和的条目跳过并计数，版本号沿用解析值。
 pub(super) fn stable_db_for_write(file: &super::service::CollectionFile) -> (StableDb, usize) {
+    folders_to_stable_db(
+        file.stable_version.unwrap_or(20200101),
+        file.folders
+            .iter()
+            .filter(|folder| folder.participates_in_stable()),
+    )
+}
+
+/// 将指定收藏夹集合编码为 `StableDb`：空校验和的条目跳过并计数；
+/// 同名文件夹合并为单个收藏夹（osu! 按名称索引收藏夹，collection.db 中出现
+/// 重复名称时游戏会在该条目处中断加载，此项及其后的收藏夹全部丢失；
+/// 合并时成员按校验和取并集，保留首次出现顺序）。
+fn folders_to_stable_db<'a>(
+    version: i32,
+    folders: impl Iterator<Item = &'a CollectionFolder>,
+) -> (StableDb, usize) {
     let mut skipped_entries = 0usize;
     let mut merged: Vec<(StableCollection, HashSet<String>)> = Vec::new();
     let mut index_by_name: HashMap<&str, usize> = HashMap::new();
-    for folder in file
-        .folders
-        .iter()
-        .filter(|folder| folder.participates_in_stable())
-    {
+    for folder in folders {
         let index = *index_by_name
             .entry(folder.name.as_str())
             .or_insert_with(|| {
@@ -1063,9 +1240,6 @@ pub(super) fn stable_db_for_write(file: &super::service::CollectionFile) -> (Sta
         .into_iter()
         .map(|(collection, _)| collection)
         .collect::<Vec<_>>();
-    let db = StableDb {
-        version: file.stable_version.unwrap_or(20200101),
-        folders,
-    };
+    let db = StableDb { version, folders };
     (db, skipped_entries)
 }

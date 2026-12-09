@@ -8,6 +8,7 @@ use super::{
     tools::{MAX_BATCH_ITEMS, prepare_destination},
 };
 use crate::{
+    domain::Ruleset,
     error::{CommandError, CommandResult},
     features::{collections, game_session, local_analysis::LocalClient},
     infrastructure::{
@@ -20,6 +21,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashSet, VecDeque},
+    path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -44,6 +46,18 @@ enum DownloadTarget {
         limit: Option<usize>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         beatmapset_ids: Option<Vec<u64>>,
+        /// 可选的导入/补齐模式筛选；缺省或全选 4 模式时不过滤。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rulesets: Option<Vec<Ruleset>>,
+        /// 解压进 `Songs/` 后是否自动清理临时 `.osz` 曲包（并在未指定目录时改用 `.opp-stable-cache`）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delete_archives: Option<bool>,
+        /// 当本次确有新曲包解压进 `Songs/` 时，备份移走 `osu!.db` 以触发全量入库。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rebuild_osu_db: Option<bool>,
+        /// 写回 `collection.db` 后自动启动 osu!stable 客户端。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        launch_stable: Option<bool>,
     },
 }
 
@@ -439,13 +453,29 @@ async fn execute(
         overwrite,
         ..
     } = request;
-    let (items, client, folders, write_back, scoped) = match target {
-        DownloadTarget::Beatmapsets { items, client } => (items, client, None, false, false),
+    let (
+        items,
+        client,
+        folders,
+        write_back,
+        scoped,
+        delete_archives,
+        rebuild_osu_db,
+        launch_stable,
+        stable_root_for_cache,
+    ) = match target {
+        DownloadTarget::Beatmapsets { items, client } => {
+            (items, client, None, false, false, false, false, false, None)
+        }
         DownloadTarget::Collection {
             folder_ids,
             write_back,
             limit,
             beatmapset_ids,
+            rulesets,
+            delete_archives,
+            rebuild_osu_db,
+            launch_stable,
         } => {
             for id in &folder_ids {
                 let folder = state.collections.folder(id)?;
@@ -453,27 +483,35 @@ async fn execute(
                     collections::enable_collection_stable_sync(id.clone(), app.clone()).await?;
                 }
             }
-            let items =
-                collections::collection_download_items(folder_ids.clone(), &state, cancel, &report)
-                    .await?
-                    .into_iter()
-                    .filter_map(|item| {
-                        let id = u64::try_from(item.beatmapset_id)
-                            .ok()
-                            .filter(|&id| id > 0)?;
-                        Some(BeatmapDownloadItem {
-                            beatmapset_id: id,
-                            artist: item.artist,
-                            title: item.title,
-                            expected_beatmap_ids: vec![],
-                            allow_extra_difficulties: true,
-                        })
-                    })
-                    .collect::<Vec<_>>();
-            let scoped = limit.is_some() || beatmapset_ids.is_some();
+            let items = collections::collection_download_items(
+                folder_ids.clone(),
+                rulesets.as_deref(),
+                &state,
+                cancel,
+                &report,
+            )
+            .await?
+            .into_iter()
+            .filter_map(|item| {
+                let id = u64::try_from(item.beatmapset_id)
+                    .ok()
+                    .filter(|&id| id > 0)?;
+                Some(BeatmapDownloadItem {
+                    beatmapset_id: id,
+                    artist: item.artist,
+                    title: item.title,
+                    expected_beatmap_ids: vec![],
+                    allow_extra_difficulties: true,
+                })
+            })
+            .collect::<Vec<_>>();
+            let rulesets_filtered = rulesets
+                .as_ref()
+                .is_some_and(|list| !list.is_empty() && list.len() < 4);
+            let scoped = limit.is_some() || beatmapset_ids.is_some() || rulesets_filtered;
             let (items, remaining) =
                 limit_collection_items(items, limit, beatmapset_ids.as_deref());
-            if scoped {
+            if limit.is_some() || beatmapset_ids.is_some() {
                 let mut queue = state.download_queue.lock()?;
                 let job = queue.job(id).ok_or_else(job_missing)?;
                 if let DownloadTarget::Collection {
@@ -487,6 +525,7 @@ async fn execute(
                 job.snapshot.remaining_items = remaining;
                 publish(app, &mut job.snapshot);
             }
+            let mut stable_root_for_cache = None;
             if !items.is_empty() {
                 let stable = state.local_analysis.source_status(LocalClient::Stable)?;
                 if !stable.valid || stable.install_root.is_none() {
@@ -495,6 +534,7 @@ async fn execute(
                         "请在设置中配置有效的 osu!stable 目录后重试",
                     ));
                 }
+                stable_root_for_cache = stable.install_root.map(PathBuf::from);
             }
             (
                 items,
@@ -502,14 +542,22 @@ async fn execute(
                 Some(folder_ids),
                 write_back,
                 scoped,
+                delete_archives.unwrap_or(false),
+                rebuild_osu_db.unwrap_or(false),
+                launch_stable.unwrap_or(false),
+                stable_root_for_cache,
             )
         }
     };
     result.total = items.len();
     if !items.is_empty() && !cancel.load(Ordering::Relaxed) {
-        let destination = if destination.trim().is_empty() {
-            platform::default_download_dir()
-                .ok_or_else(|| CommandError::new("INVALID_DESTINATION", "请选择下载目录"))?
+        let destination: PathBuf = if destination.trim().is_empty() {
+            if delete_archives && let Some(root) = stable_root_for_cache.as_ref() {
+                root.join(".opp-stable-cache")
+            } else {
+                platform::default_download_dir()
+                    .ok_or_else(|| CommandError::new("INVALID_DESTINATION", "请选择下载目录"))?
+            }
         } else {
             destination.into()
         };
@@ -578,6 +626,8 @@ async fn execute(
                     collections::install_job_downloads(
                         folders,
                         batch.completed_paths,
+                        delete_archives,
+                        rebuild_osu_db,
                         &state,
                         &cancel,
                         &report,
@@ -629,13 +679,13 @@ async fn execute(
         }
     }
     if write_back && begin_write(app, id, cancel) {
-        let mut outcome = write_stable(app).await;
+        let mut outcome = write_stable(app, launch_stable).await;
         if outcome
             .as_ref()
             .is_err_and(|error| error.code == "COLLECTION_CONFLICT")
         {
             collections::refresh_impl(LocalClient::Stable, &state).await?;
-            outcome = write_stable(app).await;
+            outcome = write_stable(app, launch_stable).await;
         }
         match outcome {
             Ok(written) => {
@@ -694,10 +744,13 @@ pub(crate) fn complete_deferred_writes(app: &AppHandle, written: usize) {
     }
 }
 
-async fn write_stable(app: &AppHandle) -> CommandResult<collections::CollectionWriteResult> {
+async fn write_stable(
+    app: &AppHandle,
+    launch_stable: bool,
+) -> CommandResult<collections::CollectionWriteResult> {
     let handle = app.clone();
     blocking_io("write_collection_downloads", move || {
-        collections::write_stable_for_download(&handle.state())
+        collections::write_stable_for_download(&handle.state(), false, launch_stable)
     })
     .await?
 }
@@ -810,6 +863,10 @@ mod tests {
                         write_back: true,
                         limit: None,
                         beatmapset_ids: None,
+                        rulesets: None,
+                        delete_archives: None,
+                        rebuild_osu_db: None,
+                        launch_stable: None,
                     },
                 },
                 0,

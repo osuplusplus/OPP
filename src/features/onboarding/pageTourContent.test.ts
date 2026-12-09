@@ -6,6 +6,7 @@ import {
 } from "./pageTourContent";
 
 const guidedRoutes = [
+  "/playlist-import",
   "/beatmaphub",
   "/online/beatmaps",
   "/collections",

@@ -13,6 +13,7 @@ const MedalsPage = lazy(() => import("../features/profile/MedalsPage").then((mod
 const CareerPage = lazy(() => import("../features/profile/CareerPage").then((module) => ({ default: module.CareerPage })));
 const ScoresPage = lazy(() => import("../features/scores/ScoresPage").then((module) => ({ default: module.ScoresPage })));
 const OnlineBeatmapsPage = lazy(() => import("../features/online-beatmaps/OnlineBeatmapsPage").then((module) => ({ default: module.OnlineBeatmapsPage })));
+const PlaylistImportPage = lazy(() => import("../features/online-beatmaps/PlaylistImportPage"));
 const SimilarBeatmapsPage = lazy(() => import("../features/similar-beatmaps/SimilarBeatmapsPage").then((module) => ({ default: module.SimilarBeatmapsPage })));
 const SkillAnalysisPage = lazy(() => import("../features/skill-analysis/SkillAnalysisPage").then((module) => ({ default: module.SkillAnalysisPage })));
 const LocalAnalysisPage = lazy(() => import("../features/local-analysis/LocalAnalysisPage").then((module) => ({ default: module.LocalAnalysisPage })));
@@ -93,6 +94,7 @@ export function AppRoutes() {
           <Route path="/online/profile" element={<Navigate replace to="/data/profile" />} />
           <Route path="/online/scores" element={<Navigate replace to="/data/scores" />} />
           <Route path="/online/beatmaps" element={<OnlineBeatmapsPage />} />
+          <Route path="/playlist-import" element={<PlaylistImportPage />} />
           <Route path="/collections" element={<CollectionsPage />} />
           <Route path="/beatmaphub" element={<BeatmapHubPage />} />
           <Route path="/community/tournaments" element={<TournamentsPage />} />

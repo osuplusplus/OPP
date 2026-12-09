@@ -1344,7 +1344,7 @@ impl LocalAnalysisService {
             let name = file.filename.trim();
             // 清单文件名来自 osz 的原始条目；防御性排除带分隔符的名字，
             // 避免写出物化目录之外。
-            if name.is_empty() || name.contains(['/', '\\']) {
+            if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', ':']) {
                 continue;
             }
             // 内容哈希与谱面一致的清单条目即 .osu 本体，记下其原始文件名。
@@ -3205,7 +3205,7 @@ SliderTickRate:1
                 modified_ms: 0,
             },
             content_hash: Some(beatmap_hash.into()),
-            beatmap_md5: None,
+            beatmap_md5: Some(format!("{:x}", Md5::digest(OSU_FIXTURE.as_bytes()))),
             lazer_files: Some(vec![
                 lazer_realm::LazerRealmFile {
                     filename: "Artist - Title (Mapper).osu".into(),
@@ -3264,6 +3264,30 @@ SliderTickRate:1
             .beatmap_file_path(LocalClient::Lazer, &parsed.summary.resource.resource_id)
             .expect("path again");
         assert_eq!(again, path.to_string_lossy());
+
+        let output = tempfile::tempdir().expect("bundle Songs");
+        let checksum = format!("{:x}", Md5::digest(OSU_FIXTURE.as_bytes()));
+        let (sets, exported) = crate::features::collections::copy_local_beatmaps(
+            &service,
+            output.path(),
+            &BTreeSet::from([checksum.clone()]),
+        );
+        assert_eq!(sets, 1);
+        assert_eq!(exported, BTreeSet::from([checksum]));
+        let bundled_set = fs::read_dir(output.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(
+            fs::read(bundled_set.join("audio.mp3")).unwrap(),
+            b"fake audio"
+        );
+        assert_eq!(
+            fs::read(bundled_set.join("Artist - Title (Mapper).osu")).unwrap(),
+            OSU_FIXTURE.as_bytes()
+        );
     }
 
     /// lazer 音频按 Realm 哈希直接取 blob，不物化整个谱面集目录。

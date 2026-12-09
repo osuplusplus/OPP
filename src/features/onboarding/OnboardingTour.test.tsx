@@ -53,6 +53,17 @@ describe("OnboardingTour", () => {
     launcher.remove();
   });
 
+  it("blocks middle-click autoscroll on the tour layer without affecting left clicks", () => {
+    render(<OnboardingTour onClose={vi.fn()} reduceMotion />);
+    const layer = screen.getByTestId("onboarding-tour");
+
+    const middle = fireEvent.mouseDown(layer, { button: 1 });
+    expect(middle).toBe(false);
+
+    const left = fireEvent.mouseDown(layer, { button: 0 });
+    expect(left).toBe(true);
+  });
+
   it("temporarily expands a collapsed module for its guide step", async () => {
     const details = document.createElement("details");
     const summary = document.createElement("summary");

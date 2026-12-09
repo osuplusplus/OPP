@@ -9,6 +9,7 @@ import { AuthSetup } from "../features/auth/AuthSetup";
 import { useAuthStatus } from "../features/auth/api";
 import { ErrorPanel } from "../shared/components/ErrorPanel";
 import { TournamentPoolHost } from "../features/tournament-pools/TournamentPoolHost";
+import { PlaylistImportProvider } from "../features/online-beatmaps/PlaylistImportContext";
 import { useLocalArtworkSample } from "../features/local-analysis/api";
 import { desktopApi, isTauri } from "../shared/lib/tauri";
 import { beatmapHubAuthKey } from "../features/beatmaphub/api";
@@ -18,10 +19,12 @@ function ConnectedApplication() {
   useLocalArtworkSample();
   return (
     <ModeProvider>
-      <CareerBootstrap />
-      <AppRoutes />
-      <ConnectedDownloadDialog />
-      <TournamentPoolHost />
+      <PlaylistImportProvider>
+        <CareerBootstrap />
+        <AppRoutes />
+        <ConnectedDownloadDialog />
+        <TournamentPoolHost />
+      </PlaylistImportProvider>
     </ModeProvider>
   );
 }

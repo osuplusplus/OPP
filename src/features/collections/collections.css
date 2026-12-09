@@ -261,4 +261,153 @@ html:has(.collection-explorer), body:has(.collection-explorer) { min-width: 0; }
 .collection-pool-info > p, .collection-pool-info > .collection-pool-settings[open] { flex-basis: 100%; }
 .collection-pool-settings summary { cursor: pointer; margin: 0; }
 .collection-pool-settings[open] { padding-top: 8px; border-top: 1px solid var(--collection-line); }
+/* 复位对话框与抽屉里的复选框/单选框：上方 .collection-modal input 的 width:100% + padding:10px
+ * 会把复选框撑成整行色块并挤压 flex 文本；浅色规则特异性更高，必须在后方同步复位。 */
+.collection-modal input[type="checkbox"],
+.collection-modal input[type="radio"],
+.collection-record-drawer input[type="checkbox"],
+.collection-record-drawer input[type="radio"] {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  accent-color: var(--theme-primary);
+  flex-shrink: 0;
+}
+
+:root[data-theme-mode="light"] :is(
+  .collection-modal input[type="checkbox"],
+  .collection-modal input[type="radio"],
+  .collection-record-drawer input[type="checkbox"],
+  .collection-record-drawer input[type="radio"]
+) {
+  background: transparent;
+  border: 0;
+}
+
+/* 导出对话框（AppDialog 主体内）的收藏夹列表、复选框与模式范围样式：统一使用 :root 级变量。 */
+.collection-lazer-item input[type="checkbox"],
+.collection-lazer-option input[type="checkbox"],
+.collection-lazer-suboption input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--theme-primary);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.collection-lazer-option input[type="checkbox"] {
+  margin-top: 2px;
+}
+
+.collection-lazer-list {
+  margin-top: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  border: 1px solid var(--line-subtle);
+  border-radius: 8px;
+}
+
+.collection-lazer-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--line-subtle);
+  cursor: pointer;
+}
+
+.collection-lazer-item:last-child {
+  border-bottom: 0;
+}
+
+.collection-lazer-item:hover {
+  background: #ffffff0a;
+}
+
+:root[data-theme-mode="light"] .collection-lazer-item:hover {
+  background: #202a400a;
+}
+
+.collection-lazer-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.collection-lazer-meta {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.collection-lazer-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-subtle);
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.collection-lazer-option small {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-muted);
+}
+
+.collection-lazer-ruleset {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-subtle);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.collection-lazer-ruleset-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.collection-lazer-ruleset-warn {
+  font-size: 12px;
+  font-weight: 500;
+  color: #fbbf24;
+}
+
+:root[data-theme-mode="light"] .collection-lazer-ruleset-warn {
+  color: #8a5a00;
+}
+
+.collection-lazer-suboption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-muted);
+  cursor: pointer;
+}
 @container (max-width: 740px) { .collection-map-actions { padding-left: 75px; } .collection-slot strong { font-size: 19px; } }
