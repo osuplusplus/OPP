@@ -1584,7 +1584,8 @@ fn handle_cmd(cmd: Cmd, session: &mut Option<Session>) {
                     .as_ref()
                     .is_some_and(|l| l.elements_enabled() || l.video_enabled());
                 let mut state = scene::SceneState::new(&s.game, RENDER_W, RENDER_H);
-                state.pro_skin = s.skin_path.is_none();
+                // osu-replay-render 0.15.11 起 SceneState 去掉了 pro_skin:
+                // 内置皮肤固定为 Argon Pro,未指定皮肤时由渲染器自行回落。
                 state.has_bg = with_bg;
                 state.has_avatar = s.has_avatar;
                 apply_scene_options(&mut state, &options, s.game.hidden);
@@ -1672,7 +1673,7 @@ fn handle_cmd(cmd: Cmd, session: &mut Option<Session>) {
                             s.skin_colours = options.skin_colours;
                             game::apply_skin_combo_colours(&mut s.game, &s.skin, s.skin_colours);
                             let mut state = scene::SceneState::new(&s.game, RENDER_W, RENDER_H);
-                            state.pro_skin = s.skin_path.is_none();
+                            // 同上:pro_skin 已由上游移除,内置皮肤恒为 Argon Pro。
                             state.has_bg = s.has_bg;
                             state.has_avatar = s.has_avatar;
                             apply_scene_options(&mut state, &options, s.game.hidden);
@@ -1965,7 +1966,6 @@ fn open_session(
     let t0 = game.snapshots.first().map(|s| s.time).unwrap_or(0.0);
     let duration = game.snapshots.last().map(|s| s.time).unwrap_or(0.0);
     let mut state = scene::SceneState::new(&game, RENDER_W, RENDER_H);
-    state.pro_skin = options.skin_path.is_none();
     state.has_bg = has_bg;
     state.has_avatar = has_avatar;
     apply_scene_options(&mut state, options, game.hidden);
@@ -3231,7 +3231,6 @@ fn run_export(
         l
     });
     let mut state = scene::SceneState::new(&game, params.width, params.height);
-    state.pro_skin = options.skin_path.is_none();
     state.has_bg = has_bg;
     state.has_avatar = has_avatar;
     apply_scene_options(&mut state, options, game.hidden);
