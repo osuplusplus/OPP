@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useState } from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -6,6 +7,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { LocalLibrarySummary, LocalSourceStatus } from "../../shared/types/osu";
 import { GeneralPanel } from "./panels/GeneralPanel";
 import { ModeProvider } from "../../app/ModeContext";
+import { Sidebar } from "../../app/Sidebar";
+import { SidebarFeaturesPanel } from "./panels/SidebarFeaturesPanel";
 
 const mocks = vi.hoisted(() => ({
   getLocalSources: vi.fn(),
@@ -21,6 +24,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../shared/lib/tauri", () => ({
   desktopApi: mocks,
 }));
+
+vi.mock("../../app/GameLauncher", () => ({ GameLauncher: () => null }));
 
 function source(valid = true): LocalSourceStatus {
   return {
@@ -85,6 +90,24 @@ function renderSettings(path = "/tools") {
     </QueryClientProvider>,
   );
 }
+
+it("hides individual sidebar links, keeps settings accessible and restores all links on request", async () => {
+  function Example() {
+    const [hidden, setHidden] = useState<string[]>([]);
+    return <><Sidebar loading={false} hiddenFeatures={hidden} /><SidebarFeaturesPanel hidden={hidden} busy={false} onChange={setHidden} /></>;
+  }
+  render(<MemoryRouter initialEntries={["/settings"]}><Example /></MemoryRouter>);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("checkbox", { name: "回放渲染" }));
+  await user.click(screen.getByRole("checkbox", { name: "工具集合" }));
+  expect(screen.queryByRole("link", { name: "回放渲染" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "工具集合" })).not.toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "设置" })).toHaveAttribute("aria-current", "page");
+  expect(screen.queryByRole("checkbox", { name: "设置" })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "全部显示" }));
+  expect(screen.getByRole("link", { name: "回放渲染" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "工具集合" })).toBeInTheDocument();
+});
 
 describe("General settings local scan action", () => {
   beforeEach(() => {

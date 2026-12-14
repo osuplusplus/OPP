@@ -43,5 +43,6 @@ pub use task::{begin_collection_task, cancel_collection_task};
 // 分页查询命令：收藏夹摘要 + 条目分页，避免前端整包拉取大收藏夹数据。
 mod paging;
 pub use paging::{
-    list_collection_summaries, query_collection_entries, refresh_collection_summaries,
+    list_collection_summaries, move_collection_entry, query_collection_entries,
+    refresh_collection_summaries,
 };

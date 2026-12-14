@@ -136,20 +136,20 @@ export function OverlayWindow() {
   }
 
   return (
-    <div className="panel">
+    <div className="panel opp-overlay-panel" data-opp-motion="overlay">
       <header className="panel-head" data-tauri-drag-region>
         <span className="panel-brand">direct</span>
         <div className="panel-tabs">
           <button
             type="button"
-            className={`panel-tab${tab === "search" ? " active" : ""}`}
+            className={`panel-tab opp-action${tab === "search" ? " active" : ""}`}
             onClick={() => setTab("search")}
           >
             谱面
           </button>
           <button
             type="button"
-            className={`panel-tab${tab === "chat" ? " active" : ""}`}
+            className={`panel-tab opp-action${tab === "chat" ? " active" : ""}`}
             onClick={() => {
               setTab("chat");
               chat.markRead();

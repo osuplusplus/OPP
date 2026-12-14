@@ -17,7 +17,7 @@ export interface CollectionPersonalRecord {
 export interface CollectionPoolSnapshot extends TournamentInfo {
   title?: string;
   reference: TournamentPoolRef;
-  slots: { beatmap_id: number; label: string; selected_by: string; comment: string; is_custom?: boolean; is_original?: boolean; download_disabled?: boolean; metadata?: OnlineBeatmap | null }[];
+  slots: { beatmap_id: number; label: string; selected_by: string; comment: string; mods?: TournamentMod[]; is_custom?: boolean; is_original?: boolean; download_disabled?: boolean; metadata?: OnlineBeatmap | null }[];
 }
 export interface CollectionBrowseQuery {
   folder_id: string | null; search: string; sort: string; offset: number; limit: number; player: string | null;
@@ -26,6 +26,7 @@ export interface CollectionBrowseRow {
   key: string; folder_id: string; folder_name: string; read_only: boolean;
   entry: CollectionEntry; local: LocalBeatmapSummary | null; metadata?: OnlineBeatmap | null;
   slot: string; source_slot: string; selected_by: string; pool_comment: string;
+  pool_mods?: TournamentMod[];
   is_custom?: boolean; is_original?: boolean;
   record: CollectionPersonalRecord; latest_score: LocalScoreRecord | null;
   representative_available: boolean; matches: { field: string; text: string }[];
@@ -55,10 +56,13 @@ export interface TournamentInfo { tournament?: string; season?: string; category
 export type TournamentImportPhase = "fetching" | "enriching" | "saving";
 export interface TournamentImportProgress { request_id: number; phase: TournamentImportPhase }
 
+export interface TournamentMod { acronym: string; settings?: Record<string, unknown> }
+
 export interface TournamentPoolEntry {
   beatmap_id: number;
   selection_type: string;
   position: number;
+  mods?: TournamentMod[];
   selected_by: string | null;
   selected_by_name: string | null;
   comment: string;

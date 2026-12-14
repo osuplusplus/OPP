@@ -1,4 +1,6 @@
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from "lucide-react";
+import { motion } from "motion/react";
+import { useOppReducedMotion } from "../lib/motionPreference";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { cn } from "../lib/cn";
@@ -63,7 +65,12 @@ function show(options: NotificationOptions) {
   const id = `notice-${Date.now()}-${sequence += 1}`;
   const item: NotificationItem = { tone: "info", duration: 5_000, ...options, id };
   const duration = item.duration ?? 5_000;
-  items = [...items, item].slice(-4);
+  const next = [...items, item];
+  for (const evicted of next.splice(0, Math.max(next.length - 4, 0))) {
+    window.clearTimeout(timers.get(evicted.id));
+    timers.delete(evicted.id);
+  }
+  items = next;
   publish();
   if (item.duration !== null && duration > 0) {
     timers.set(id, window.setTimeout(() => dismiss(id), duration));
@@ -143,6 +150,7 @@ export function NotificationCard({
 }
 
 export function NotificationViewport() {
+  const reduced = useOppReducedMotion();
   const [visible, setVisible] = useState(items);
   useEffect(() => {
     const listener = (next: NotificationItem[]) => setVisible(next);
@@ -155,9 +163,11 @@ export function NotificationViewport() {
   return (
     <aside aria-label="应用通知" className="pointer-events-none fixed right-6 top-[calc(var(--titlebar-height)+16px)] z-[290] flex flex-col gap-3">
       {visible.map((item) => (
-        <div className="opp-notification-exit" data-leaving={item.leaving ? "true" : undefined} key={item.id}>
-          <NotificationCard action={item.action} description={item.description} onClose={() => dismiss(item.id)} title={item.title} tone={item.tone} />
-        </div>
+        <motion.div key={item.id} layout={reduced ? false : "position"} transition={{ duration: .16 }}>
+          <div aria-hidden={item.leaving} inert={item.leaving} data-opp-motion="notice" data-state={item.leaving ? "closed" : "open"}>
+            <NotificationCard action={item.action} description={item.description} onClose={() => dismiss(item.id)} title={item.title} tone={item.tone} />
+          </div>
+        </motion.div>
       ))}
     </aside>
   );

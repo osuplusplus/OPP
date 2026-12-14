@@ -5,7 +5,7 @@
 use std::{
     collections::HashSet,
     fs,
-    io::{BufReader, copy},
+    io::{BufReader, Read, Seek},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -16,6 +16,7 @@ use uuid::Uuid;
 use crate::{
     error::{CommandError, CommandResult},
     features::local_analysis::{LocalAnalysisService, LocalClient},
+    tools::archive_guard::{copy_limited, is_suspicious_compression_ratio, read_limited},
 };
 
 use super::{
@@ -30,6 +31,95 @@ use super::{
     },
     tree::{belongs_to, build_tree, index_assets},
 };
+
+/// `.osk` 解包防护上限：压缩包本体体积、条目数、单文件与累计展开体积，
+/// 与曲包安装（collections::downloads）同一量级，阈值由工具模块统一提供。
+const MAX_PACKAGE_COMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_PACKAGE_ENTRIES: usize = 5_000;
+const MAX_PACKAGE_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_PACKAGE_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
+/// skin.ini 文本读取上限。
+const MAX_SKIN_INI_BYTES: u64 = 16 * 1024 * 1024;
+
+/// 解包限额参数；生产路径用上方常量，测试可注入小限额验证拦截与清理。
+#[derive(Clone, Copy)]
+struct PackageArchiveLimits {
+    max_entries: usize,
+    max_entry_bytes: u64,
+    max_total_bytes: u64,
+}
+
+/// 把 `.osk` 压缩包解到 `extracted` 目录，逐条目执行条目数、单文件体积、
+/// 累计展开体积与压缩比限额。
+///
+/// 实际写入按剩余预算截断（`copy_limited`），中央目录谎报条目大小时以
+/// 实际写入为准；写入结果与声明大小不符即拒绝。任何条目路径未经
+/// `enclosed_name` 校验通过即跳过，符号链接条目跳过（沿用既有行为）。
+fn extract_package_archive<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    extracted: &Path,
+    limits: PackageArchiveLimits,
+) -> CommandResult<()> {
+    if archive.len() > limits.max_entries {
+        return Err(CommandError::new(
+            "SKIN_PACKAGE_TOO_LARGE",
+            ".osk 内条目数量超出限制",
+        ));
+    }
+    let mut total = 0u64;
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|error| CommandError::new("SKIN_PACKAGE_FORMAT_ERROR", error.to_string()))?;
+        // enclosed_name 拒绝 `../` 等逃逸路径（zip-slip 防护）。
+        let Some(relative) = entry.enclosed_name() else {
+            continue;
+        };
+        // 跳过压缩包内的符号链接条目，避免解出指向皮肤外的引用。
+        if entry
+            .unix_mode()
+            .is_some_and(|mode| mode & 0o170000 == 0o120000)
+        {
+            continue;
+        }
+        if entry.is_dir() {
+            fs::create_dir_all(extracted.join(relative))?;
+            continue;
+        }
+        if entry.size() > limits.max_entry_bytes
+            || total.saturating_add(entry.size()) > limits.max_total_bytes
+        {
+            return Err(CommandError::new(
+                "SKIN_PACKAGE_TOO_LARGE",
+                ".osk 内文件体积超出限制",
+            ));
+        }
+        if is_suspicious_compression_ratio(entry.size(), entry.compressed_size()) {
+            return Err(CommandError::new(
+                "SKIN_PACKAGE_FORMAT_ERROR",
+                ".osk 包含压缩比异常的文件",
+            ));
+        }
+        let destination = extracted.join(relative);
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let remaining = limits
+            .max_total_bytes
+            .saturating_sub(total)
+            .min(limits.max_entry_bytes);
+        let mut output = fs::File::create(&destination)?;
+        let written = copy_limited(&mut entry, &mut output, remaining)?;
+        if written > remaining || written != entry.size() {
+            return Err(CommandError::new(
+                "SKIN_PACKAGE_FORMAT_ERROR",
+                ".osk 内文件体积与记录不符",
+            ));
+        }
+        total += written;
+    }
+    Ok(())
+}
 
 /// 皮肤工坊服务；所有操作共用一把互斥锁串行执行。
 pub struct SkinWorkshopService {
@@ -63,6 +153,22 @@ impl SkinWorkshopService {
         &self,
         path: &Path,
     ) -> CommandResult<crate::features::local_analysis::LocalSkinSummary> {
+        self.open_package_with_limits(
+            path,
+            PackageArchiveLimits {
+                max_entries: MAX_PACKAGE_ENTRIES,
+                max_entry_bytes: MAX_PACKAGE_ENTRY_BYTES,
+                max_total_bytes: MAX_PACKAGE_TOTAL_BYTES,
+            },
+        )
+    }
+
+    /// `open_package` 的限额注入版本，测试用小限额验证拦截与半成品清理。
+    fn open_package_with_limits(
+        &self,
+        path: &Path,
+        limits: PackageArchiveLimits,
+    ) -> CommandResult<crate::features::local_analysis::LocalSkinSummary> {
         let _guard = self.guard()?;
         let source = path.canonicalize().map_err(|error| {
             CommandError::new(
@@ -86,79 +192,86 @@ impl SkinWorkshopService {
         }
         let extracted = self.package_root.join("files");
         fs::create_dir_all(&extracted)?;
-        let file = fs::File::open(&source)?;
+        // 解压之后的任何一步失败（超限、缺 skin.ini、解析失败、状态落盘失败）
+        // 都清掉半成品解包目录，不留下不可信的部分内容。
+        let summary = (|| -> CommandResult<_> {
+            self.extract_package(&source, &extracted, limits)?;
+            let config = walkdir::WalkDir::new(&extracted)
+                .follow_links(false)
+                .into_iter()
+                .filter_map(Result::ok)
+                .find(|entry| {
+                    entry.file_type().is_file()
+                        && entry
+                            .file_name()
+                            .to_string_lossy()
+                            .eq_ignore_ascii_case("skin.ini")
+                })
+                .ok_or_else(|| {
+                    CommandError::new("SKIN_PACKAGE_CONFIG_MISSING", ".osk 中没有 skin.ini")
+                })?;
+            // osk 可能带一层包装目录，以 skin.ini 所在目录作为皮肤根目录。
+            let skin_root = config.path().parent().unwrap_or(&extracted).to_path_buf();
+            let mut config_file = fs::File::open(config.path())?;
+            let bytes = read_limited(&mut config_file, MAX_SKIN_INI_BYTES)?;
+            if bytes.len() as u64 > MAX_SKIN_INI_BYTES {
+                return Err(CommandError::new(
+                    "SKIN_PACKAGE_FORMAT_ERROR",
+                    "skin.ini 体积超出限制",
+                ));
+            }
+            let mut summary = crate::features::local_analysis::parser::parse_skin(
+                LocalClient::Stable,
+                &bytes,
+                "skin.ini",
+                None,
+                None,
+                Some(&skin_root),
+            )
+            .map_err(|error| CommandError::new("SKIN_PACKAGE_CONFIG_INVALID", error))?
+            .summary;
+            // 赋予临时包独立资源 ID，`package:skin:` 前缀是 skin_source 识别依据。
+            summary.resource.resource_id = format!("package:skin:{}", Uuid::new_v4());
+            summary.resource.logical_path = Some(source.to_string_lossy().to_string());
+            let state = PackageState {
+                summary: summary.clone(),
+                root: skin_root.to_string_lossy().to_string(),
+                source_path: source.to_string_lossy().to_string(),
+            };
+            fs::write(
+                self.package_state_path(),
+                serde_json::to_vec_pretty(&state)?,
+            )?;
+            Ok(summary)
+        })();
+        if let Err(error) = summary {
+            let _ = fs::remove_dir_all(&extracted);
+            return Err(error);
+        }
+        Ok(summary.unwrap())
+    }
+
+    /// 解压 `.osk` 到指定目录：先核对压缩包本体体积，再按限额逐条目解包。
+    fn extract_package(
+        &self,
+        source: &Path,
+        extracted: &Path,
+        limits: PackageArchiveLimits,
+    ) -> CommandResult<()> {
+        if fs::metadata(source)?.len() > MAX_PACKAGE_COMPRESSED_BYTES {
+            return Err(CommandError::new(
+                "SKIN_PACKAGE_TOO_LARGE",
+                ".osk 压缩包体积不得超过 512 MB",
+            ));
+        }
+        let file = fs::File::open(source)?;
         let mut archive = zip::ZipArchive::new(BufReader::new(file)).map_err(|error| {
             CommandError::new(
                 "SKIN_PACKAGE_FORMAT_ERROR",
                 format!("无法解析 .osk：{error}"),
             )
         })?;
-        for index in 0..archive.len() {
-            let mut entry = archive.by_index(index).map_err(|error| {
-                CommandError::new("SKIN_PACKAGE_FORMAT_ERROR", error.to_string())
-            })?;
-            // enclosed_name 拒绝 `../` 等逃逸路径（zip-slip 防护）。
-            let Some(relative) = entry.enclosed_name() else {
-                continue;
-            };
-            // 跳过压缩包内的符号链接条目，避免解出指向皮肤外的引用。
-            if entry
-                .unix_mode()
-                .is_some_and(|mode| mode & 0o170000 == 0o120000)
-            {
-                continue;
-            }
-            let destination = extracted.join(relative);
-            if entry.is_dir() {
-                fs::create_dir_all(destination)?;
-                continue;
-            }
-            if let Some(parent) = destination.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let mut output = fs::File::create(destination)?;
-            copy(&mut entry, &mut output)?;
-        }
-        let config = walkdir::WalkDir::new(&extracted)
-            .follow_links(false)
-            .into_iter()
-            .filter_map(Result::ok)
-            .find(|entry| {
-                entry.file_type().is_file()
-                    && entry
-                        .file_name()
-                        .to_string_lossy()
-                        .eq_ignore_ascii_case("skin.ini")
-            })
-            .ok_or_else(|| {
-                CommandError::new("SKIN_PACKAGE_CONFIG_MISSING", ".osk 中没有 skin.ini")
-            })?;
-        // osk 可能带一层包装目录，以 skin.ini 所在目录作为皮肤根目录。
-        let skin_root = config.path().parent().unwrap_or(&extracted).to_path_buf();
-        let bytes = fs::read(config.path())?;
-        let mut summary = crate::features::local_analysis::parser::parse_skin(
-            LocalClient::Stable,
-            &bytes,
-            "skin.ini",
-            None,
-            None,
-            Some(&skin_root),
-        )
-        .map_err(|error| CommandError::new("SKIN_PACKAGE_CONFIG_INVALID", error))?
-        .summary;
-        // 赋予临时包独立资源 ID，`package:skin:` 前缀是 skin_source 识别依据。
-        summary.resource.resource_id = format!("package:skin:{}", Uuid::new_v4());
-        summary.resource.logical_path = Some(source.to_string_lossy().to_string());
-        let state = PackageState {
-            summary: summary.clone(),
-            root: skin_root.to_string_lossy().to_string(),
-            source_path: source.to_string_lossy().to_string(),
-        };
-        fs::write(
-            self.package_state_path(),
-            serde_json::to_vec_pretty(&state)?,
-        )?;
-        Ok(summary)
+        extract_package_archive(&mut archive, extracted, limits)
     }
 
     /// 构建指定皮肤的资源分组目录树。
@@ -935,5 +1048,186 @@ mod tests {
         );
         assert!(config.source.contains("ColumnWidth: 50,50,50,50"));
         assert!(!config.source.contains("ColumnWidth: 40,40,40,40"));
+    }
+
+    // 构造一个最小 .osk（skin.ini + 资源文件）。
+    fn write_osk(path: &Path, entries: &[(&str, &[u8])]) {
+        let file = fs::File::create(path).expect("create osk");
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, bytes) in entries {
+            zip.start_file(name, options).expect("zip entry");
+            std::io::Write::write_all(&mut zip, bytes).expect("zip bytes");
+        }
+        zip.finish().expect("finish zip");
+    }
+
+    // 合法 .osk 正常解包并生成临时包摘要。
+    #[test]
+    fn opens_valid_package_and_extracts_files() {
+        let app = tempfile::tempdir().expect("app");
+        let local = Arc::new(LocalAnalysisService::new(app.path()).expect("local"));
+        let service = SkinWorkshopService::new(app.path(), local).expect("service");
+        let osk = app.path().join("skin.osk");
+        write_osk(
+            &osk,
+            &[
+                ("skin.ini", b"[General]\nName: P\n" as &[u8]),
+                ("hitcircle.png", b"png-bytes"),
+            ],
+        );
+        let limits = PackageArchiveLimits {
+            max_entries: 10,
+            max_entry_bytes: 1024,
+            max_total_bytes: 4096,
+        };
+        let summary = service
+            .open_package_with_limits(&osk, limits)
+            .expect("open");
+        assert!(summary.resource.resource_id.starts_with("package:skin:"));
+        let extracted = app.path().join("skin-workshop/package-preview/files");
+        assert_eq!(
+            fs::read(extracted.join("hitcircle.png")).unwrap(),
+            b"png-bytes"
+        );
+    }
+
+    // 条目数超限立即拒绝。
+    #[test]
+    fn rejects_packages_with_too_many_entries() {
+        let app = tempfile::tempdir().expect("app");
+        let local = Arc::new(LocalAnalysisService::new(app.path()).expect("local"));
+        let service = SkinWorkshopService::new(app.path(), local).expect("service");
+        let osk = app.path().join("many.osk");
+        write_osk(
+            &osk,
+            &[
+                ("skin.ini", b"[General]\nName: P" as &[u8]),
+                ("a.png", b"a"),
+                ("b.png", b"b"),
+            ],
+        );
+        let limits = PackageArchiveLimits {
+            max_entries: 2,
+            max_entry_bytes: 1024,
+            max_total_bytes: 4096,
+        };
+        let error = service
+            .open_package_with_limits(&osk, limits)
+            .expect_err("entries over limit");
+        assert_eq!(error.code, "SKIN_PACKAGE_TOO_LARGE");
+        // 超限后不留下半成品解包目录。
+        assert!(
+            !app.path()
+                .join("skin-workshop/package-preview/files")
+                .exists()
+        );
+    }
+
+    // 单文件体积或累计展开体积超限时拒绝并清理半成品。
+    #[test]
+    fn rejects_oversized_entries_and_cleans_partial_extraction() {
+        let app = tempfile::tempdir().expect("app");
+        let local = Arc::new(LocalAnalysisService::new(app.path()).expect("local"));
+        let service = SkinWorkshopService::new(app.path(), local).expect("service");
+        let osk = app.path().join("big.osk");
+        write_osk(
+            &osk,
+            &[
+                ("skin.ini", b"[General]\nName: P" as &[u8]),
+                ("big.png", &[0u8; 900]),
+            ],
+        );
+        let entry_limit = PackageArchiveLimits {
+            max_entries: 10,
+            max_entry_bytes: 512,
+            max_total_bytes: 4096,
+        };
+        let error = service
+            .open_package_with_limits(&osk, entry_limit)
+            .expect_err("entry over size limit");
+        assert_eq!(error.code, "SKIN_PACKAGE_TOO_LARGE");
+        assert!(
+            !app.path()
+                .join("skin-workshop/package-preview/files")
+                .exists()
+        );
+
+        // 累计预算充足但单文件超限的对照：放行小文件包。
+        let total_limit = PackageArchiveLimits {
+            max_entries: 10,
+            max_entry_bytes: 1024,
+            max_total_bytes: 512,
+        };
+        let small_osk = app.path().join("small.osk");
+        write_osk(
+            &small_osk,
+            &[
+                ("skin.ini", b"[General]\nName: P" as &[u8]),
+                ("tiny.png", &[1u8; 100]),
+            ],
+        );
+        assert!(
+            service
+                .open_package_with_limits(&small_osk, total_limit)
+                .is_ok()
+        );
+    }
+
+    // 缺少 skin.ini 的包同样失败并清理解包目录。
+    #[test]
+    fn cleans_up_when_skin_ini_is_missing() {
+        let app = tempfile::tempdir().expect("app");
+        let local = Arc::new(LocalAnalysisService::new(app.path()).expect("local"));
+        let service = SkinWorkshopService::new(app.path(), local).expect("service");
+        let osk = app.path().join("noini.osk");
+        write_osk(&osk, &[("only.png", b"png" as &[u8])]);
+        let limits = PackageArchiveLimits {
+            max_entries: 10,
+            max_entry_bytes: 1024,
+            max_total_bytes: 4096,
+        };
+        let error = service
+            .open_package_with_limits(&osk, limits)
+            .expect_err("missing skin.ini");
+        assert_eq!(error.code, "SKIN_PACKAGE_CONFIG_MISSING");
+        assert!(
+            !app.path()
+                .join("skin-workshop/package-preview/files")
+                .exists()
+        );
+    }
+
+    // 直接调用解包助手：单文件预算以剩余累计预算和单文件上限的较小者截断实际写入。
+    #[test]
+    fn extract_helper_truncates_writes_to_remaining_budget() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let osk = workspace.path().join("budget.osk");
+        write_osk(
+            &osk,
+            &[
+                ("skin.ini", b"[General]\nName: P" as &[u8]),
+                ("data.bin", &[9u8; 2000]),
+            ],
+        );
+        let file = fs::File::open(&osk).expect("open osk");
+        let mut archive = zip::ZipArchive::new(BufReader::new(file)).expect("zip archive");
+        let extracted = workspace.path().join("out");
+        fs::create_dir_all(&extracted).expect("out dir");
+        let error = extract_package_archive(
+            &mut archive,
+            &extracted,
+            PackageArchiveLimits {
+                max_entries: 10,
+                max_entry_bytes: 1000,
+                max_total_bytes: 10_000,
+            },
+        )
+        .expect_err("entry over per-file budget");
+        assert_eq!(error.code, "SKIN_PACKAGE_TOO_LARGE");
+        // 单文件预算在写盘前预检，失败路径由调用方清理；这里只断言
+        // 没有把 2000 字节完整落盘。
+        let leftover = fs::read(extracted.join("data.bin")).unwrap_or_default();
+        assert!(leftover.len() <= 1001);
     }
 }

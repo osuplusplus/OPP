@@ -5,9 +5,9 @@ use reqwest::StatusCode;
 use serde::Deserialize;
 
 use crate::error::{CommandError, CommandResult};
-use crate::infrastructure::logging::{finish_span, global};
+use crate::infrastructure::logging::{LogSpan, finish_span, global};
 
-use super::models::{NeteasePlaylist, NeteaseTrack};
+use crate::domain::{MusicPlaylist as NeteasePlaylist, MusicPlaylistTrack as NeteaseTrack};
 
 const PLAYLIST_DETAIL_URL: &str = "https://music.163.com/api/v6/playlist/detail";
 const SONG_DETAIL_URL: &str = "https://music.163.com/api/song/detail";
@@ -288,6 +288,7 @@ fn assemble_tracks(track_ids: &[u64], songs: &[RawSong]) -> (Vec<NeteaseTrack>, 
 fn http_client() -> CommandResult<reqwest::Client> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!(
             "OPP/",
             env!("CARGO_PKG_VERSION"),
@@ -309,6 +310,15 @@ fn status_error(label: &str, status: StatusCode) -> CommandError {
     if status == StatusCode::TOO_MANY_REQUESTS {
         return CommandError::new("NETEASE_RATE_LIMITED", "网易云接口请求过于频繁，请稍后再试");
     }
+    if matches!(
+        status,
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+    ) {
+        return CommandError::new(
+            "NETEASE_PLAYLIST_UNAVAILABLE",
+            "网易云歌单不可访问，可能是私密歌单、需要登录或已删除。请使用公开歌单链接。",
+        );
+    }
     CommandError::new("NETEASE_SERVER_ERROR", format!("{label}返回 HTTP {status}"))
 }
 
@@ -323,11 +333,14 @@ fn song_detail_url(ids: &[u64]) -> String {
 
 pub async fn fetch_playlist(playlist_id: &str) -> CommandResult<NeteasePlaylist> {
     let span = global().map(|logger| logger.operation("netease_playlist", "fetch_playlist"));
-    let result = fetch_playlist_inner(playlist_id).await;
+    let result = fetch_playlist_inner(playlist_id, span.as_ref()).await;
     finish_span(span, result)
 }
 
-async fn fetch_playlist_inner(playlist_id: &str) -> CommandResult<NeteasePlaylist> {
+async fn fetch_playlist_inner(
+    playlist_id: &str,
+    span: Option<&LogSpan>,
+) -> CommandResult<NeteasePlaylist> {
     let playlist_id = validate_playlist_id(playlist_id)?;
     let client = http_client()?;
 
@@ -337,8 +350,19 @@ async fn fetch_playlist_inner(playlist_id: &str) -> CommandResult<NeteasePlaylis
     let response = client
         .get(format!("{PLAYLIST_DETAIL_URL}?{detail_query}"))
         .send()
-        .await
-        .map_err(|error| CommandError::network(format!("网易云歌单请求失败：{error}")))?;
+        .await;
+    if let Some(span) = span {
+        span.http_request(
+            "GET",
+            PLAYLIST_DETAIL_URL,
+            response
+                .as_ref()
+                .ok()
+                .map(|response| response.status().as_u16()),
+        );
+    }
+    let response =
+        response.map_err(|error| CommandError::network(format!("网易云歌单请求失败：{error}")))?;
     if !response.status().is_success() {
         return Err(status_error("网易云歌单", response.status()));
     }
@@ -386,10 +410,18 @@ async fn fetch_playlist_inner(playlist_id: &str) -> CommandResult<NeteasePlaylis
         if index > 0 {
             tokio::time::sleep(BATCH_INTERVAL).await;
         }
-        let response = client
-            .get(song_detail_url(batch))
-            .send()
-            .await
+        let response = client.get(song_detail_url(batch)).send().await;
+        if let Some(span) = span {
+            span.http_request(
+                "GET",
+                SONG_DETAIL_URL,
+                response
+                    .as_ref()
+                    .ok()
+                    .map(|response| response.status().as_u16()),
+            );
+        }
+        let response = response
             .map_err(|error| CommandError::network(format!("网易云曲目请求失败：{error}")))?;
         if !response.status().is_success() {
             return Err(status_error("网易云曲目", response.status()));

@@ -75,10 +75,10 @@ export async function call<T>(
   const finish = measureCommand(command);
   try {
     const result = await invoke<T>(command, args);
-    finish(result);
+    finish("success");
     return result;
   } catch (error) {
-    finish();
+    finish("error");
     const normalized = normalizeError(error);
     void writeLogRaw("error", "frontend.command.return_err", JSON.stringify({ event: "return_err", command, request_id: id, code: normalized.code, message: normalized.message, backend_request_id: normalized.request_id }));
     throw normalized;

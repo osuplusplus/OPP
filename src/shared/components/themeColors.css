@@ -1,0 +1,39 @@
+:root {
+  --theme-primary: #67e8f9;
+  --theme-primary-strong: #a5f3fc;
+  --theme-primary-light: #cffafe;
+  --theme-primary-muted: rgba(103, 232, 249, 0.12);
+  --theme-primary-soft: rgba(103, 232, 249, 0.28);
+  --theme-primary-glow: rgba(103, 232, 249, 0.16);
+  --theme-secondary: #fb7185;
+  --on-primary: #071014;
+}
+
+:root[data-theme-mode="light"] {
+  --theme-primary: #2563eb;
+  --theme-primary-strong: #1d4ed8;
+  --theme-primary-light: #1e40af;
+  --theme-primary-muted: rgba(37, 99, 235, 0.11);
+  --theme-primary-soft: rgba(37, 99, 235, 0.28);
+  --theme-primary-glow: rgba(37, 99, 235, 0.12);
+  --theme-secondary: #be185d;
+  --on-primary: #ffffff;
+}
+
+:root[data-theme-primary="blue"] { --theme-primary: #60a5fa; --theme-primary-strong: #93c5fd; --theme-primary-light: #dbeafe; --theme-primary-muted: rgba(96,165,250,.13); --theme-primary-soft: rgba(96,165,250,.30); --theme-primary-glow: rgba(96,165,250,.16); }
+:root[data-theme-primary="violet"] { --theme-primary: #a78bfa; --theme-primary-strong: #c4b5fd; --theme-primary-light: #ede9fe; --theme-primary-muted: rgba(167,139,250,.13); --theme-primary-soft: rgba(167,139,250,.30); --theme-primary-glow: rgba(167,139,250,.16); }
+:root[data-theme-primary="pink"] { --theme-primary: #f472b6; --theme-primary-strong: #f9a8d4; --theme-primary-light: #fce7f3; --theme-primary-muted: rgba(244,114,182,.13); --theme-primary-soft: rgba(244,114,182,.30); --theme-primary-glow: rgba(244,114,182,.16); }
+:root[data-theme-primary="orange"] { --theme-primary: #fb923c; --theme-primary-strong: #fdba74; --theme-primary-light: #ffedd5; --theme-primary-muted: rgba(251,146,60,.13); --theme-primary-soft: rgba(251,146,60,.30); --theme-primary-glow: rgba(251,146,60,.16); }
+:root[data-theme-primary="green"] { --theme-primary: #4ade80; --theme-primary-strong: #86efac; --theme-primary-light: #dcfce7; --theme-primary-muted: rgba(74,222,128,.13); --theme-primary-soft: rgba(74,222,128,.30); --theme-primary-glow: rgba(74,222,128,.16); }
+:root[data-theme-secondary="cyan"] { --theme-secondary: #22d3ee; }
+:root[data-theme-secondary="blue"] { --theme-secondary: #60a5fa; }
+:root[data-theme-secondary="violet"] { --theme-secondary: #a78bfa; }
+:root[data-theme-secondary="pink"] { --theme-secondary: #f472b6; }
+:root[data-theme-secondary="orange"] { --theme-secondary: #fb923c; }
+:root[data-theme-secondary="green"] { --theme-secondary: #4ade80; }
+
+:root[data-theme-mode="light"][data-theme-primary="blue"] { --theme-primary: #1d4ed8; --theme-primary-strong: #1e40af; --theme-primary-light: #1e3a8a; --on-primary: #ffffff; }
+:root[data-theme-mode="light"][data-theme-primary="violet"] { --theme-primary: #6d28d9; --theme-primary-strong: #5b21b6; --theme-primary-light: #4c1d95; --on-primary: #ffffff; }
+:root[data-theme-mode="light"][data-theme-primary="pink"] { --theme-primary: #be185d; --theme-primary-strong: #9d174d; --theme-primary-light: #831843; --on-primary: #ffffff; }
+:root[data-theme-mode="light"][data-theme-primary="orange"] { --theme-primary: #c2410c; --theme-primary-strong: #9a3412; --theme-primary-light: #7c2d12; --on-primary: #ffffff; }
+:root[data-theme-mode="light"][data-theme-primary="green"] { --theme-primary: #15803d; --theme-primary-strong: #166534; --theme-primary-light: #14532d; --on-primary: #ffffff; }

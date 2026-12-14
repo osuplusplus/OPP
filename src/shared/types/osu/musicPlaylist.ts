@@ -1,7 +1,5 @@
-/** 网易云歌单导入相关类型。 */
-
-/** 网易云歌单里的一首歌，由后端完成新旧字段归一后的结果。 */
-export interface NeteasePlaylistTrack {
+/** 由后端从来源歌单归一后的曲目。 */
+export interface MusicPlaylistTrack {
   song_id: number;
   title: string;
   /** 多歌手以 " / " 连接，可直接交给 playlistModel 的 splitArtists。 */
@@ -14,7 +12,7 @@ export interface NeteasePlaylistTrack {
   artist_aliases?: string[];
 }
 
-export interface NeteasePlaylist {
+export interface MusicPlaylist {
   playlist_id: string;
   name: string;
   cover_url: string | null;
@@ -23,5 +21,8 @@ export interface NeteasePlaylist {
   /** 下架或无版权、拿不到详情的曲目数。 */
   unavailable_count: number;
   /** 顺序与歌单页面一致。 */
-  tracks: NeteasePlaylistTrack[];
+  tracks: MusicPlaylistTrack[];
 }
+
+export type NeteasePlaylist = MusicPlaylist;
+export type NeteasePlaylistTrack = MusicPlaylistTrack;

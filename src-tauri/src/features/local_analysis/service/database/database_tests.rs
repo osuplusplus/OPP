@@ -209,6 +209,21 @@ fn corrupted_entry_is_skipped_and_database_self_heals_on_restart() {
         .unwrap()
         .expect("其余条目仍应恢复出完整索引");
     assert_eq!(index.entries.len() as i64, entry_count_before - 1);
+    assert_eq!(index.summary.completeness, Completeness::Partial);
+    assert_eq!(index.summary.diagnostic_count, index.diagnostics.len());
+    assert_eq!(
+        index.summary.beatmap_count,
+        index
+            .entries
+            .iter()
+            .filter(|entry| matches!(entry.data, IndexedData::Beatmap { .. }))
+            .count()
+    );
+    assert!(
+        restarted.index_load_status().unwrap().clients[&LocalClient::Stable]
+            .restore_error
+            .is_some()
+    );
     assert!(
         index
             .diagnostics
@@ -521,4 +536,217 @@ fn presence_distinguishes_partial_pending_unavailable_and_changed_sources() {
         LocalPresenceState::Unknown
     );
     assert!(service.beatmap_presence(vec![1; 1001], None).is_err());
+}
+
+#[test]
+fn failed_task_and_failed_client_are_distinct_and_recoverable() {
+    let (app, _stable, service, _path) = fixture_service();
+    scan(&service);
+    fs::write(service.cache_dir.join("lazer-index.json"), "broken").unwrap();
+    let fresh = LocalAnalysisService::new(app.path()).unwrap();
+    fresh.restore_failed(CommandError::new("TASK_PANICKED", "task failed"));
+    assert_eq!(
+        fresh.index_load_status().unwrap().phase,
+        LocalIndexLoadPhase::Error
+    );
+    fresh.load_cached_indexes();
+    let status = fresh.index_load_status().unwrap();
+    assert_eq!(status.phase, LocalIndexLoadPhase::Ready);
+    let stable = &status.clients[&LocalClient::Stable];
+    assert!(stable.last_scan_at.is_some() && stable.restore_error.is_none());
+    assert!(status.clients[&LocalClient::Lazer].restore_error.is_some());
+    fs::remove_file(service.cache_dir.join("lazer-index.json")).unwrap();
+    fresh.load_cached_indexes();
+    assert!(
+        fresh.index_load_status().unwrap().clients[&LocalClient::Lazer]
+            .restore_error
+            .is_none()
+    );
+}
+
+#[test]
+fn watcher_consumes_queued_change_after_failure_and_recovers_only_scanned_client() {
+    let (_app, _stable, service, _) = fixture_service();
+    let (send, events) = mpsc::sync_channel(1);
+    send.send(()).unwrap();
+    assert_eq!(
+        service.next_change(&events, Duration::ZERO),
+        Err(RecvTimeoutError::Timeout)
+    );
+    service.restore_failed(CommandError::new("TASK_QUEUE_FULL", "queue full"));
+    service.next_change(&events, Duration::ZERO).unwrap();
+    let client = LocalClient::Stable;
+    service.scan(client, false, Arc::new(|_| {})).unwrap();
+    let status = service.index_load_status().unwrap();
+    assert_eq!(status.phase, LocalIndexLoadPhase::Ready);
+    assert!(status.error.is_none());
+    assert!(status.clients[&client].restore_error.is_none());
+    assert!(status.clients[&client].last_scan_at.is_some());
+    assert!(status.clients[&LocalClient::Lazer].restore_error.is_some());
+    service.report_storage_error(client, library::changed());
+    assert_eq!(service.index_load_status().unwrap(), status);
+    assert_eq!(
+        service.beatmap_presence(vec![999], None).unwrap()[0].status,
+        LocalPresenceState::Unknown
+    );
+    assert_eq!(
+        service.beatmap_presence(vec![999], Some(client)).unwrap()[0].status,
+        LocalPresenceState::Missing
+    );
+    send.send(()).unwrap();
+    service.next_change(&events, Duration::ZERO).unwrap();
+}
+
+#[test]
+fn failed_scan_does_not_prevent_manual_retry() {
+    let (_app, _stable, service, _) = fixture_service();
+    let client = LocalClient::Stable;
+    service.restore_failed(CommandError::new("TASK_PANICKED", "worker failed"));
+    let error = service
+        .scan(client, true, Arc::new(|_| panic!("failed callback")))
+        .unwrap_err();
+    assert_eq!(error.code, "TASK_PANICKED");
+    assert!(!service.restored());
+    service.scan(client, true, Arc::new(|_| {})).unwrap();
+    assert!(service.restored());
+    assert!(
+        service.index_load_status().unwrap().clients[&client]
+            .restore_error
+            .is_none()
+    );
+}
+
+#[test]
+fn source_aba_and_same_uuid_retry_reject_inflight_scans() {
+    let (app, stable, service, _) = fixture_service();
+    let db = attach(app.path(), &service);
+    scan(&service);
+    let client = LocalClient::Stable;
+    let previous = service.current_index(client).unwrap().unwrap();
+    let second = app.path().join("second");
+    fs::create_dir_all(second.join("Songs")).unwrap();
+    fs::write(second.join("osu!.exe"), []).unwrap();
+    let service = Arc::new(service);
+    for reopen in [true, false] {
+        let pause = Arc::new(std::sync::Barrier::new(2));
+        let worker = service.clone();
+        let barrier = pause.clone();
+        let handle = thread::spawn(move || {
+            worker.scan(
+                client,
+                true,
+                Arc::new(move |progress| {
+                    if progress.phase == "finalizing" && progress.percent == 99.0 {
+                        barrier.wait();
+                        barrier.wait();
+                    }
+                }),
+            )
+        });
+        pause.wait();
+        if reopen {
+            db.retry().unwrap();
+        } else {
+            service.set_source(client, &second).unwrap();
+            service.set_source(client, stable.path()).unwrap();
+        }
+        pause.wait();
+        assert_eq!(
+            handle.join().unwrap().unwrap_err().code,
+            "LOCAL_INDEX_CHANGED"
+        );
+        assert!(Arc::ptr_eq(
+            &previous,
+            &service.current_index(client).unwrap().unwrap()
+        ));
+        assert_eq!(
+            service.expected_revision(client).unwrap().as_ref(),
+            Some(&previous.summary.scanned_at)
+        );
+    }
+}
+
+#[test]
+fn double_write_failure_preserves_revision_and_matching_json_backup() {
+    let (app, _stable, service, _) = fixture_service();
+    let client = LocalClient::Stable;
+    scan(&service);
+    let previous = service.current_index(client).unwrap().unwrap();
+    let db = attach(app.path(), &service);
+    db.with_database("read_only", |db| {
+        db.connection.execute_batch("PRAGMA query_only=ON").unwrap();
+        Ok(())
+    })
+    .unwrap();
+    fs::create_dir(service.cache_dir.join("stable-index.json.tmp")).unwrap();
+    let mut candidate = (*previous).clone();
+    candidate.summary.scanned_at = "2099-01-01T00:00:00Z".into();
+    assert!(
+        service
+            .store_and_publish(client, candidate.clone())
+            .is_err()
+    );
+    assert_eq!(
+        service.expected_revision(client).unwrap().as_ref(),
+        Some(&previous.summary.scanned_at)
+    );
+    assert!(Arc::ptr_eq(
+        &previous,
+        &service.current_index(client).unwrap().unwrap()
+    ));
+    let primary = data::index_path(&service.cache_dir, client);
+    fs::copy(&primary, primary.with_extension("json.bak")).unwrap();
+    fs::write(&primary, serde_json::to_vec(&candidate).unwrap()).unwrap();
+    let fresh = LocalAnalysisService::new(app.path()).unwrap();
+    fresh.load_cached_indexes();
+    assert_eq!(
+        fresh
+            .current_index(client)
+            .unwrap()
+            .unwrap()
+            .summary
+            .scanned_at,
+        previous.summary.scanned_at
+    );
+}
+
+#[test]
+fn stale_repair_cannot_replace_new_revision_or_commit_after_shutdown() {
+    let (app, _stable, service, _) = fixture_service();
+    let db = attach(app.path(), &service);
+    scan(&service);
+    let client = LocalClient::Stable;
+    let index = service.current_index(client).unwrap().unwrap();
+    let session = db.session().unwrap();
+    session
+        .with_database("change_revision", |db| {
+            db.connection
+                .execute("UPDATE library_snapshots SET revision='newer'", [])
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    let result = service.save_database(
+        client,
+        &index,
+        Some(&session),
+        Some(Some(&index.summary.scanned_at)),
+    );
+    assert_eq!(result.unwrap_err().code, "LOCAL_INDEX_CHANGED");
+    drop(session);
+    let epoch = service.scan_epoch(client).unwrap();
+    service.shutdown();
+    assert!(
+        service
+            .commit_scan(client, (*index).clone(), epoch)
+            .is_err()
+    );
+    db.with_database("verify", |db| {
+        assert_eq!(
+            library::revision(&db.connection, "stable")?.as_deref(),
+            Some("newer")
+        );
+        Ok(())
+    })
+    .unwrap();
 }

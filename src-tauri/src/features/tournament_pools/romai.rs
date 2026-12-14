@@ -443,6 +443,7 @@ fn slot(beatmap_id: i32, selection_type: &str, position: u32) -> TournamentPoolE
         beatmap_id,
         selection_type: selection_type.to_string(),
         position,
+        mods: None,
         selected_by: None,
         selected_by_name: None,
         comment: String::new(),

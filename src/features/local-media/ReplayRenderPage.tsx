@@ -1,3 +1,4 @@
+import { SelectionIndicator } from "../../shared/components/SelectionIndicator";
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Cloud, FolderOpen, MonitorPlay, MonitorUp } from "lucide-react";
@@ -47,14 +48,14 @@ export function ReplayRenderPage() {
     <div className="replay-studio">
       <header className="studio-toolbar">
         <div className="studio-brand" data-page-guide-title="true"><span className="studio-eyebrow">REPLAY STUDIO</span><strong>回放渲染</strong><PageGuideButton title="回放渲染" /></div>
-        <div className="studio-modes" role="tablist" aria-label="渲染方式">{providers.map(({ id, label, icon: Icon }, index) => <button key={id} id={`studio-tab-${id}`} aria-controls={`studio-panel-${id}`} aria-selected={provider === id} tabIndex={provider === id ? 0 : -1} role="tab" onClick={() => choose(id)} onKeyDown={(event) => {
+        <div className="studio-modes" role="tablist" aria-label="渲染方式">{providers.map(({ id, label, icon: Icon }, index) => <button className="opp-action relative" key={id} id={`studio-tab-${id}`} aria-controls={`studio-panel-${id}`} aria-selected={provider === id} tabIndex={provider === id ? 0 : -1} role="tab" onClick={() => choose(id)} onKeyDown={(event) => {
           let next: number | undefined;
           if (event.key === "ArrowRight") next = (index + 1) % providers.length;
           if (event.key === "ArrowLeft") next = (index + providers.length - 1) % providers.length;
           if (event.key === "Home") next = 0;
           if (event.key === "End") next = providers.length - 1;
           if (next !== undefined) { event.preventDefault(); choose(providers[next].id); document.getElementById(`studio-tab-${providers[next].id}`)?.focus(); }
-        }}><Icon />{label}</button>)}</div>
+        }}><Icon />{label}{provider === id && <SelectionIndicator group="replay-provider" />}</button>)}</div>
         <div className="studio-toolbar-actions"><div ref={setTasksHost} className="studio-tasks-host" /><ReplayLibrary open={libraryOpen} onOpenChange={setLibraryOpen} chooseFiles={() => void chooseFiles()} /><button className="is-primary" disabled={choosing} onClick={() => void chooseFiles()}><FolderOpen />{choosing ? "正在读取…" : "选择回放文件"}</button></div>
       </header>
       {error || workspace.listError ? <div className="studio-error"><ErrorPanel error={error || workspace.listError} onRetry={() => { setError(null); void workspace.refresh(); }} /></div> : null}

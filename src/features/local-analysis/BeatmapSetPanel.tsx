@@ -12,7 +12,7 @@ import { PageGuideButton } from "../../shared/components/PageHeader";
 import { createStageQuery, initialDifficulty } from "./stageModel";
 import { fetchCompleteLocalSet, pickLocalSet } from "./api";
 import "./localStage.css";
-import { MusicPlayer } from "../music-player/MusicPlayer";
+import { useStageMusicSource } from "../music-player/stageMusicSource";
 import type { MusicLocation } from "../../shared/types/music";
 import { readStageSession, writeStageSession } from "./stageSession";
 
@@ -121,6 +121,7 @@ export function BeatmapSetPanel({ client, ruleset, onOpen, libraryControl, libra
     finally { if (token === request.current) setBusy(false); }
   };
   const difficulty = selection?.set.difficulties.find((item) => item.resource.resource_id === selection.difficultyId);
+  useStageMusicSource({ client, resourceId: difficulty?.resource.resource_id, query });
   return <section className="local-stage" style={artwork.style} aria-label="本地谱面工作区" aria-busy={busy}>
     <StageBackground source={artwork.source} reduceMotion={settings.data?.reduce_motion} />
     <header className="local-stage-toolbar">
@@ -129,11 +130,10 @@ export function BeatmapSetPanel({ client, ruleset, onOpen, libraryControl, libra
       <LocalSetSearch query={query} onQuery={setQuery} onChoose={(candidate) => void choose(candidate)} />
       <button type="button" className="local-stage-button local-stage-random" disabled={busy} onClick={() => void random()} title="从当前搜索与筛选结果随机选择"><Shuffle />随机一首</button>
       {libraryControl}
-      <MusicPlayer client={client} resourceId={difficulty?.resource.resource_id} query={query} />
     </header>
     <div className="local-stage-space" />
     <div className="local-stage-content">
-      {notice ? <p className="local-stage-notice" role="status">{notice}</p> : null}
+      {notice ? <p key={notice} className="local-stage-notice opp-motion-arrive" role="status">{notice}</p> : null}
       {selection && difficulty ? <>
         <div className="local-stage-song" key={`song:${selection.set.set_key}`}>
           <div className="local-stage-song-meta"><span>{selection.set.beatmap_set_id ? "已提交" : "本地谱面"}</span><span>{selection.set.beatmap_set_id ? `SET / ${selection.set.beatmap_set_id}` : "LOCAL / COLLECTION"}</span>{selection.set.grouping_inferred ? <span>推断分组</span> : null}</div>

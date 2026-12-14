@@ -166,7 +166,8 @@ pub struct LocalAnalysisService {
     music_only: AtomicBool,
     database: RwLock<Option<Arc<crate::features::local_database::LocalDatabaseService>>>,
     // 串行化索引的读档与写盘，避免同时读写同一批缓存文件。
-    persistence: Mutex<()>,
+    persistence: Mutex<BTreeMap<LocalClient, u64>>,
+    stopping: AtomicBool,
     // 每客户端最近一次索引持久化方式（数据库/JSON）与错误信息。
     storage_reports: RwLock<BTreeMap<LocalClient, super::models::LocalLibraryStorageStatus>>,
     // 读档时发现数据库快照不兼容或损坏、需强制重扫重建的客户端集合。
@@ -202,7 +203,8 @@ impl LocalAnalysisService {
             watcher_stops: Mutex::new(BTreeMap::new()),
             music_only: AtomicBool::new(false),
             database: RwLock::new(None),
-            persistence: Mutex::new(()),
+            persistence: Mutex::new(BTreeMap::new()),
+            stopping: AtomicBool::new(false),
             storage_reports: RwLock::new(BTreeMap::new()),
             repair_clients: Mutex::new(BTreeSet::new()),
         })
@@ -213,15 +215,21 @@ impl LocalAnalysisService {
     /// 单个客户端恢复失败只记录存储状态、不阻塞启动；恢复结束后统一
     /// 推进加载阶段（`Ready` / `Error`），待修复客户端再强制重扫一次。
     pub fn load_cached_indexes(&self) {
+        let mut repairs = Vec::new();
         let result = (|| -> CommandResult<()> {
             // 与写盘互斥，避免恢复期间读到正在替换的缓存文件。
-            let _guard = self
+            let guard = self
                 .persistence
                 .lock()
                 .map_err(|_| database::state_error())?;
+            let db = self.database()?;
+            let session = db.as_ref().map(|db| db.session()).transpose()?;
             let mut loaded = BTreeMap::new();
             for client in [LocalClient::Stable, LocalClient::Lazer] {
-                match self.restore_library(client) {
+                if self.stopping.load(AtomicOrdering::Acquire) {
+                    return Err(database::state_error());
+                }
+                match self.restore_library(client, session.as_deref()) {
                     Ok(Some(index)) => {
                         loaded.insert(client, Arc::new(index));
                     }
@@ -244,67 +252,157 @@ impl LocalAnalysisService {
                 });
             }
             drop(indexes);
-            self.trim_thumbnail_cache()?;
-            Ok(())
-        })();
-        // 恢复成功后处理待修复客户端：强制重扫以重建数据库快照。
-        if result.is_ok() {
-            let repairs = self
+            let mut clients = self
                 .repair_clients
                 .lock()
-                .map(|mut clients| {
-                    std::mem::take(&mut *clients)
-                        .into_iter()
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            for client in repairs {
-                // A pre-existing database snapshot can contain duplicate
-                // Lazer resource keys. Rebuild it once after detecting the
-                // mismatch so the next launch can restore the cache normally.
-                let _ = self.scan(client, true, Arc::new(|_| {}));
+                .map_err(|_| database::state_error())?;
+            for client in std::mem::take(&mut *clients) {
+                if self.current_index(client)?.is_none() {
+                    repairs.push((
+                        client,
+                        database::ScanEpoch::new(client, &guard, session.as_deref()),
+                    ));
+                }
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            self.restore_failed(error);
+            return;
+        }
+        for (client, epoch) in repairs {
+            if let Err(error) = self.scan_inner(client, true, Arc::new(|_| {}), Some(epoch))
+                && !matches!(
+                    error.code.as_str(),
+                    "LOCAL_INDEX_CHANGED" | "SCAN_IN_PROGRESS"
+                )
+                && let Ok(_guard) = self.persistence.lock()
+                && self.current_index(client).ok().flatten().is_none()
+            {
+                self.report_storage_error(client, error);
             }
         }
+        if let Err(error) = self.trim_thumbnail_cache() {
+            crate::log_warn!("local_analysis", "清理缩略图失败：{}", error);
+        }
         if let Ok(mut status) = self.load_status.write() {
-            let clients = status.clients.clone();
-            *status = match result {
-                Ok(()) => LocalIndexLoadStatus {
-                    phase: LocalIndexLoadPhase::Ready,
-                    error: None,
-                    clients,
-                },
-                Err(error) => LocalIndexLoadStatus {
-                    phase: LocalIndexLoadPhase::Error,
-                    error: Some(error.message),
-                    clients,
-                },
-            };
+            status.phase = LocalIndexLoadPhase::Ready;
+            status.error = None;
         }
     }
 
     /// 在后台监听 Stable/Lazer 数据目录，文件变化经短暂去抖后自动触发增量扫描。
     ///
     /// 监听线程会自行跟随设置中的数据目录变化，因此用户切换安装位置后无需重启 OPP。
-    pub fn start_watchers(self: &Arc<Self>, app: AppHandle) {
+    pub fn start_watchers(self: &Arc<Self>, app: AppHandle) -> bool {
+        let Ok(mut stops) = self.watcher_stops.lock() else {
+            return false;
+        };
+        if self.is_stopping() {
+            return true;
+        }
+        let mut complete = true;
         for client in [LocalClient::Stable, LocalClient::Lazer] {
-            let should_start = self
-                .watcher_stops
-                .lock()
-                .map(|stops| !stops.contains_key(&client))
-                .unwrap_or(false);
-            if !should_start {
+            if stops.contains_key(&client) {
                 continue;
             }
             let stop = Arc::new(AtomicBool::new(false));
-            if let Ok(mut stops) = self.watcher_stops.lock() {
-                stops.insert(client, Arc::clone(&stop));
-            }
             let service = Arc::clone(self);
             let app_handle = app.clone();
-            let _ = thread::Builder::new()
+            let signal = stop.clone();
+            match thread::Builder::new()
                 .name(format!("opp-local-watch-{client}"))
-                .spawn(move || service.watch_source(client, app_handle, stop));
+                .spawn(move || service.watch_source(client, app_handle, signal))
+            {
+                Ok(_) => {
+                    stops.insert(client, stop);
+                }
+                Err(error) => {
+                    complete = false;
+                    self.watch_error(client, error);
+                }
+            }
         }
+        complete
+    }
+
+    pub(crate) fn restore_failed(&self, error: CommandError) {
+        crate::log_error!("local_analysis", "索引恢复任务失败：{}", error);
+        // 恢复批次只读代次表。panic 后允许重试，磁盘内容仍须通过修订和哈希校验。
+        if error.code == "TASK_PANICKED" {
+            self.persistence.clear_poison();
+        }
+        if let Ok(mut status) = self.load_status.write() {
+            for client in status.clients.values_mut() {
+                if client.last_scan_at.is_none() && client.restore_error.is_none() {
+                    client.restore_error = Some(error.message.clone());
+                }
+            }
+            status.phase = LocalIndexLoadPhase::Error;
+            status.error = Some(error.message);
+        }
+    }
+
+    // 仅在内存索引已发布后调用。全局失败后的成功重建只恢复当前端。
+    fn published(&self, client: LocalClient, revision: String) {
+        if let Ok(mut status) = self.load_status.write() {
+            if let Some(current) = status.clients.get_mut(&client) {
+                current.last_scan_at = Some(revision);
+            }
+            if status.phase == LocalIndexLoadPhase::Error {
+                status.phase = LocalIndexLoadPhase::Ready;
+                status.error = None;
+            }
+        }
+    }
+
+    fn next_change(
+        &self,
+        events: &mpsc::Receiver<()>,
+        timeout: Duration,
+    ) -> Result<(), RecvTimeoutError> {
+        // 等待期间不取走单槽事件。任务级失败后仍允许事件触发自愈。
+        if self
+            .load_status
+            .read()
+            .is_ok_and(|s| s.phase == LocalIndexLoadPhase::Loading)
+        {
+            thread::sleep(timeout.min(Duration::from_millis(200)));
+            return Err(RecvTimeoutError::Timeout);
+        }
+        events.recv_timeout(timeout)
+    }
+
+    pub(crate) fn restored(&self) -> bool {
+        self.load_status
+            .read()
+            .is_ok_and(|s| s.phase == LocalIndexLoadPhase::Ready)
+    }
+
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.stopping.load(AtomicOrdering::Acquire)
+    }
+
+    pub(crate) fn shutdown(&self) {
+        self.stopping.store(true, AtomicOrdering::Release);
+        for signals in [&self.watcher_stops, &self.scans] {
+            if let Ok(signals) = signals.lock() {
+                for signal in signals.values() {
+                    signal.store(true, AtomicOrdering::Release);
+                }
+            }
+        }
+        // 新提交会被 stopping 拒绝，等待已开始的原子写入。
+        drop(self.persistence.lock());
+    }
+
+    fn watch_error(&self, client: LocalClient, error: impl std::fmt::Display) {
+        self.update_client_status(client, |status| {
+            if status.phase != "error" {
+                crate::log_warn!("local_analysis", "{} 监听失败，稍后重试：{}", client, error);
+            }
+            status.phase = "error".into();
+        });
     }
 
     /// 单个客户端的监听主循环：数据目录变化时重建 watcher；文件事件
@@ -326,7 +424,7 @@ impl LocalAnalysisService {
             let roots = self.watch_roots(client);
             if roots != watched_roots {
                 watcher = None;
-                watched_roots = roots.clone();
+                watched_roots.clear();
                 if !roots.is_empty() {
                     let tx = events_tx.clone();
                     let callback_roots = roots.clone();
@@ -341,18 +439,13 @@ impl LocalAnalysisService {
                         Config::default(),
                     ) {
                         Ok(mut next) => {
-                            let mut failed = false;
-                            for root in &roots {
-                                if next.watch(root, RecursiveMode::Recursive).is_err() {
-                                    failed = true;
-                                    break;
-                                }
-                            }
-                            if failed {
-                                self.update_client_status(client, |status| {
-                                    status.phase = "error".into();
-                                });
+                            if let Err(error) = roots
+                                .iter()
+                                .try_for_each(|root| next.watch(root, RecursiveMode::Recursive))
+                            {
+                                self.watch_error(client, error);
                             } else {
+                                watched_roots = roots;
                                 watcher = Some(next);
                                 self.update_client_status(client, |status| {
                                     if status.phase == "idle" || status.phase == "error" {
@@ -361,16 +454,14 @@ impl LocalAnalysisService {
                                 });
                             }
                         }
-                        Err(_) => self.update_client_status(client, |status| {
-                            status.phase = "error".into();
-                        }),
+                        Err(error) => self.watch_error(client, error),
                     }
                 } else {
                     self.update_client_status(client, |status| status.phase = "idle".into());
                 }
             }
 
-            match events_rx.recv_timeout(Duration::from_secs(2)) {
+            match self.next_change(&events_rx, Duration::from_secs(2)) {
                 Ok(()) => {
                     // 文件写入通常会产生多个事件，合并一秒内的事件以避免重复扫描。
                     let debounce = Instant::now();
@@ -398,6 +489,7 @@ impl LocalAnalysisService {
                         let Some(handler) = emit.take() else { break };
                         match self.scan(client, false, handler) {
                             Ok(_) => break,
+                            Err(error) if error.code == "LOCAL_INDEX_CHANGED" => break,
                             Err(error) if error.code == "SCAN_IN_PROGRESS" => {
                                 // 手动扫描与文件事件同时发生时，等待当前扫描结束再补一次增量扫描。
                                 if stop.load(AtomicOrdering::Relaxed) {
@@ -549,7 +641,12 @@ impl LocalAnalysisService {
         client: LocalClient,
         selected_path: &Path,
     ) -> CommandResult<LocalSourceStatus> {
+        let mut epochs = self
+            .persistence
+            .lock()
+            .map_err(|_| database::state_error())?;
         let mut resolved = self.sources.set_override(client, selected_path)?;
+        *epochs.entry(client).or_default() += 1;
         if let Some(index) = self.current_index(client)?
             && source_matches(&resolved, &index.source_root)
         {
@@ -559,7 +656,12 @@ impl LocalAnalysisService {
     }
 
     pub fn reset_source(&self, client: LocalClient) -> CommandResult<LocalSourceStatus> {
+        let mut epochs = self
+            .persistence
+            .lock()
+            .map_err(|_| database::state_error())?;
         let mut resolved = self.sources.reset(client)?;
+        *epochs.entry(client).or_default() += 1;
         if let Some(index) = self.current_index(client)?
             && source_matches(&resolved, &index.source_root)
         {
@@ -601,28 +703,18 @@ impl LocalAnalysisService {
         force: bool,
         emit_event: Arc<dyn Fn(LocalScanProgress) + Send + Sync>,
     ) -> CommandResult<LocalLibrarySummary> {
+        self.scan_inner(client, force, emit_event, None)
+    }
+
+    fn scan_inner(
+        &self,
+        client: LocalClient,
+        force: bool,
+        emit_event: Arc<dyn Fn(LocalScanProgress) + Send + Sync>,
+        repair: Option<database::ScanEpoch>,
+    ) -> CommandResult<LocalLibrarySummary> {
         let span =
             global().map(|logger| logger.operation("local_analysis", format!("scan:{client}")));
-
-        // osu!lazer updates the Realm file while starting up even when its
-        // beatmap library did not change. The filesystem watcher cannot tell
-        // that metadata-only write from a library change, so avoid rebuilding
-        // the expensive Realm/blob index when the Realm content is identical
-        // to the last successful scan. Manual scans can still force a rebuild.
-        if !force
-            && client == LocalClient::Lazer
-            && let Some(summary) = self.reusable_lazer_summary()?
-        {
-            if let Some(mut span) = span {
-                span.finish_ok(Some(serde_json::json!({
-                    "client": client,
-                    "beatmaps": summary.beatmap_count,
-                    "beatmap_sets": summary.beatmap_set_count,
-                    "reused": true,
-                })));
-            }
-            return Ok(summary);
-        }
 
         // 先登记取消标志再执行：键存在即互斥，并支持中途取消。
         let cancel = Arc::new(AtomicBool::new(false));
@@ -631,6 +723,9 @@ impl LocalAnalysisService {
                 .scans
                 .lock()
                 .map_err(|_| CommandError::new("LOCAL_SCAN_STATE_ERROR", "扫描状态已损坏"))?;
+            if self.stopping.load(AtomicOrdering::Acquire) {
+                return Err(database::state_error());
+            }
             if scans.contains_key(&client) {
                 return Err(CommandError::new(
                     "SCAN_IN_PROGRESS",
@@ -646,16 +741,28 @@ impl LocalAnalysisService {
         });
 
         // CPU 密集流程切换到后台线程池，避免阻塞 Tauri 运行时。
-        let result = self
-            .pool
-            .install(|| self.run_scan(client, force, emit_event, &cancel));
-        // Lazer 扫描成功后记录 Realm 指纹，供下次复用判定比对。
-        if result.is_ok() && client == LocalClient::Lazer {
-            self.persist_lazer_fingerprint();
-        }
-        if let Ok(mut scans) = self.scans.lock() {
-            scans.remove(&client);
-        }
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.pool.install(|| {
+                if let Some(epoch) = repair
+                    && (self.current_index(client)?.is_some() || self.scan_epoch(client)? != epoch)
+                {
+                    return Err(crate::infrastructure::local_database::library::changed());
+                }
+                if !force
+                    && client == LocalClient::Lazer
+                    && let Some(summary) = self.reusable_lazer_summary()?
+                {
+                    return Ok(summary);
+                }
+                self.run_scan_at(client, force, emit_event, &cancel, repair)
+            })
+        }))
+        .unwrap_or_else(|_| {
+            Err(CommandError::new(
+                "TASK_PANICKED",
+                "扫描任务异常结束，请重试",
+            ))
+        });
         if let Some(mut span) = span {
             match &result {
                 Ok(summary) => span.finish_ok(Some(serde_json::json!({
@@ -672,11 +779,19 @@ impl LocalAnalysisService {
                 status.pending_changes = 0;
                 status.last_scan_at = Some(summary.scanned_at.clone());
             }
-            Err(error) if error.code == "SCAN_CANCELLED" => {
+            Err(error)
+                if matches!(
+                    error.code.as_str(),
+                    "SCAN_CANCELLED" | "LOCAL_INDEX_CHANGED"
+                ) =>
+            {
                 status.phase = "watching".into();
             }
             Err(_) => status.phase = "error".into(),
         });
+        if let Ok(mut scans) = self.scans.lock() {
+            scans.remove(&client);
+        }
         result
     }
 
@@ -719,6 +834,7 @@ impl LocalAnalysisService {
     }
 
     /// 把当前 Realm 指纹写入缓存文件，供下次启动的复用判定比对。
+    #[cfg(test)]
     fn persist_lazer_fingerprint(&self) {
         let Ok(source) = self.sources.resolve(LocalClient::Lazer) else {
             return;
@@ -732,6 +848,7 @@ impl LocalAnalysisService {
 
     /// 扫描主流程：发现候选 → 与上次索引比对增量 → 后台线程池并行解析
     /// （时间戳未变的条目直接复用旧结果）→ 汇总构建并发布新索引。
+    #[cfg(test)]
     fn run_scan(
         &self,
         client: LocalClient,
@@ -739,7 +856,22 @@ impl LocalAnalysisService {
         emit_event: Arc<dyn Fn(LocalScanProgress) + Send + Sync>,
         cancel: &AtomicBool,
     ) -> CommandResult<LocalLibrarySummary> {
+        self.run_scan_at(client, force, emit_event, cancel, None)
+    }
+
+    fn run_scan_at(
+        &self,
+        client: LocalClient,
+        force: bool,
+        emit_event: Arc<dyn Fn(LocalScanProgress) + Send + Sync>,
+        cancel: &AtomicBool,
+        repair: Option<database::ScanEpoch>,
+    ) -> CommandResult<LocalLibrarySummary> {
         check_cancelled(cancel)?;
+        let epoch = match repair {
+            Some(epoch) => epoch,
+            None => self.scan_epoch(client)?,
+        };
         let source = self.sources.resolve(client)?;
         if !source.status.valid {
             return Err(CommandError::new(
@@ -749,6 +881,9 @@ impl LocalAnalysisService {
         }
         let source_root = source_root(&source)
             .ok_or_else(|| CommandError::new("INVALID_LOCAL_SOURCE", "本地资源数据根目录不可用"))?;
+        let fingerprint = (client == LocalClient::Lazer)
+            .then(|| self.lazer_realm_fingerprint(&source))
+            .flatten();
         let reporter = Arc::new(ProgressReporter::new(emit_event, client));
         reporter.emit("discovery", 0, 0, 0.0, true);
 
@@ -856,7 +991,17 @@ impl LocalAnalysisService {
         index.rebuild_runtime_indexes();
         check_cancelled(cancel)?;
         reporter.emit("finalizing", total, total, 99.0, true);
-        self.store_and_publish(client, index)?;
+        check_cancelled(cancel)?;
+        self.commit_scan(client, index, epoch)?;
+        if let Some(fingerprint) = fingerprint {
+            let target = self.lazer_fingerprint_path();
+            let result = fs::write(&target, fingerprint.as_bytes());
+            if let Some(log) = global() {
+                log.operation("local_analysis.storage", "save_realm_fingerprint")
+                    .fs_op("write", &target, &result);
+            }
+        }
+
         reporter.emit("finalizing", total, total, 100.0, true);
         Ok(summary)
     }
@@ -3154,7 +3299,7 @@ SliderTickRate:1
             "not json",
         )
         .expect("write");
-        assert!(load_index(directory.path(), LocalClient::Stable).is_none());
+        assert!(load_index(directory.path(), LocalClient::Stable, None).is_none());
     }
 
     /// lazer 谱面是 files/ 内容寻址 blob（无 .osu 扩展名）：`beatmap_file_path`
@@ -3550,14 +3695,14 @@ SliderTickRate:1
             serde_json::to_vec(&empty_index(DIFFICULTY_ALGORITHM)).expect("json"),
         )
         .expect("backup");
-        assert!(load_index(directory.path(), LocalClient::Stable).is_some());
+        assert!(load_index(directory.path(), LocalClient::Stable, None).is_some());
 
         fs::write(
             directory.path().join("stable-index.json.bak"),
             serde_json::to_vec(&empty_index("old algorithm")).expect("json"),
         )
         .expect("old backup");
-        assert!(load_index(directory.path(), LocalClient::Stable).is_none());
+        assert!(load_index(directory.path(), LocalClient::Stable, None).is_none());
     }
 
     /// 以朴素参考实现对拍排序×方向×搜索词×深分页的全部组合。
@@ -4417,7 +4562,8 @@ SliderTickRate:1
     fn restored_lazer_cache_publishes_its_revision_without_rescanning() {
         let app_data = tempfile::tempdir().expect("cache");
         let service = LocalAnalysisService::new(app_data.path()).expect("service");
-        let index = empty_index(DIFFICULTY_ALGORITHM);
+        let mut index = empty_index(DIFFICULTY_ALGORITHM);
+        index.summary.client = LocalClient::Lazer;
         let revision = index.summary.scanned_at.clone();
         persist_index(&service.cache_dir, LocalClient::Lazer, &index).expect("save");
         let restored = LocalAnalysisService::new(app_data.path()).expect("restart");
@@ -4470,6 +4616,21 @@ SliderTickRate:1
             .expect("cached summary");
         assert_eq!(reused.client, LocalClient::Lazer);
         assert_eq!(reused.scanned_at, index.summary.scanned_at);
+        service.update_client_status(LocalClient::Lazer, |s| {
+            s.phase = "pending".into();
+            s.pending_changes = 2;
+        });
+        service
+            .scan(LocalClient::Lazer, false, Arc::new(|_| {}))
+            .unwrap();
+        let status = service.index_load_status().unwrap();
+        let client = &status.clients[&LocalClient::Lazer];
+        assert_eq!(client.phase, "watching");
+        assert_eq!(client.pending_changes, 0);
+        assert_eq!(
+            client.last_scan_at.as_ref(),
+            Some(&index.summary.scanned_at)
+        );
     }
 
     /// MD5 查表随索引持久化，重启后免读库即可命中。

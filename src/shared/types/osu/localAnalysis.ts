@@ -92,6 +92,7 @@ export interface SkillAnalysisResult {
 
 export interface LocalIndexClientStatus {
   phase: "idle" | "watching" | "pending" | "scanning" | "error" | string;
+  restore_error?: string | null;
   pending_changes: number;
   last_change_at: string | null;
   last_scan_at: string | null;

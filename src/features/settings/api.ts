@@ -13,6 +13,7 @@ export function useSettings() {
       local_beatmap_presence_scope: "all" as const,
       page_onboarding_versions: {},
       ignored_update_version: null,
+      hidden_sidebar_features: [],
       reduce_motion: false,
       similarity_index_directory: null,
       mania_similarity_index_directory: null,

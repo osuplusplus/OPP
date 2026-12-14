@@ -19,7 +19,7 @@ Linux 桌面需要：
 - WebKitGTK 4.1，用于显示 Tauri 界面；
 - D-Bus 与 Secret Service 实现，例如 GNOME Keyring 或 KWallet，用于保存 OAuth Token、Client Secret 和 OBS 密码；
 - `osu-wine`（Stable）或 `osu-lazer`（lazer）启动命令；
-- 使用 tosu 时，PATH 中还需要 `tosu` 和 `pkexec`（PolicyKit）；
+- 托管 tosu 需要系统安装的 tosu、PolicyKit 和 Python 3，详见下文；
 - 使用 Danser 本地渲染时，PATH 中需要 `danser` 和 `ffmpeg`；Trainer 变速或截取同样依赖 `ffmpeg`；
 - 本地谱库音乐和谱面试听使用 Rust 音频引擎，通过 ALSA 输出并通过 D-Bus MPRIS 接入系统媒体控制；皮肤音效等网页音频仍需要 WebKitGTK 的 GStreamer 音频插件。
 
@@ -76,14 +76,11 @@ AppImage 补丁还会移除包内的 `usr/bin/xdg-open`。Tauri opener 通过 PA
 
 ## tosu 与 OBS
 
-Linux 上的 tosu 需要读取 Wine 进程内存。OPP 会通过 `pkexec` 显示 PolicyKit 授权窗口，并由看门狗进程管理 tosu；停止时优先使用运行时目录中的停止标志，必要时再次请求授权。
+Linux 上的 tosu 读取 Wine 进程内存时需要额外权限。OPP 通过 `/usr/bin/pkexec` 弹出 PolicyKit 图形授权窗口，使用系统 Python 3（`/usr/bin/python3`）和 `/proc/self/fd` 启动并管理子进程。停止托管或退出 OPP 会关闭管道，通知看门狗终止本次启动的实例。
 
-如果 tosu 无法启动，请检查：
+托管启动按顺序查找 `/usr/bin/tosu`、`/usr/local/bin/tosu`、`/opt/tosu/tosu`。首个找到的程序及各级目录必须归 root 所有，禁止符号链接以及组和其他用户写入。请使用可信系统安装，并确保它加载的配置、插件和依赖也由管理员维护。托管进程使用独立的系统环境，不继承用户的 PATH 或个人配置。
 
-```bash
-command -v tosu
-command -v pkexec
-```
+使用个人目录安装、其他路径或缺少上述依赖时，请在外部自行启动 tosu。OPP 仍可连接已有实例，外部实例需在启动处停止。
 
 OBS WebSocket 默认地址仍为 `ws://127.0.0.1:4455`。桌面会话必须提供可解锁的 Secret Service，否则 OPP 无法安全保存密码和 OAuth 凭据。
 

@@ -1,7 +1,12 @@
 //! BeatmapHub 的 Tauri 命令薄层。
 use tauri::State;
+use uuid::{Uuid, Variant};
 
-use crate::{error::CommandResult, state::AppState};
+use crate::{
+    error::{CommandError, CommandResult},
+    infrastructure::logging::{finish_span, global},
+    state::AppState,
+};
 
 use super::models::*;
 
@@ -46,6 +51,63 @@ async fn bootstrap_from_osu(state: &AppState) -> CommandResult<AuthStatus> {
     let user_id = user_id.ok_or_else(crate::error::CommandError::auth_required)?;
     let username = username.ok_or_else(crate::error::CommandError::auth_required)?;
     state.beatmaphub.bootstrap(user_id, username).await
+}
+
+/// 使用 PackHub 设备会话发送反馈，日志不记录正文。
+#[tauri::command]
+pub async fn submit_feedback(
+    id: String,
+    message: String,
+    state: State<'_, AppState>,
+) -> CommandResult<()> {
+    let span = global().map(|logger| logger.operation("feedback", "submit_feedback"));
+    let result = async {
+        let (id, message) = validate_feedback(&id, &message)?;
+        match state.beatmaphub.send_feedback(id, message).await {
+            Err(error) if error.code == "HUB_AUTH_REQUIRED" => {
+                bootstrap_from_osu(&state).await?;
+                state.beatmaphub.send_feedback(id, message).await
+            }
+            result => result,
+        }
+    }
+    .await;
+    finish_span(span, result)
+}
+
+fn validate_feedback<'a>(id: &str, message: &'a str) -> CommandResult<(Uuid, &'a str)> {
+    let id = Uuid::parse_str(id)
+        .ok()
+        .filter(|id| id.get_version_num() == 4 && id.get_variant() == Variant::RFC4122)
+        .ok_or_else(|| CommandError::new("INVALID_FEEDBACK", "反馈编号无效"))?;
+    let message = message.trim();
+    if message.is_empty()
+        || message.chars().count() > 2_000
+        || message
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\t' | '\r' | '\n'))
+    {
+        return Err(CommandError::new("INVALID_FEEDBACK", "反馈正文无效"));
+    }
+    Ok((id, message))
+}
+
+#[cfg(test)]
+mod feedback_tests {
+    use super::validate_feedback;
+
+    #[test]
+    fn validates_feedback_by_unicode_character() {
+        let id = "98ad995c-6875-4d46-b89b-e5f43066ca37";
+        let text = "🎵".repeat(2_000);
+        let padded = format!("　{text}\r\n");
+        assert_eq!(validate_feedback(id, &padded).unwrap().1, text);
+        for bad in [" \t　", "中\0文", &format!("{text}💬")] {
+            assert!(validate_feedback(id, bad).is_err());
+        }
+        assert!(validate_feedback("not-a-uuid", "测试").is_err());
+        assert_eq!(validate_feedback(id, "标题\n正文").unwrap().1, "标题\n正文");
+    }
 }
 
 /// 注销 BeatmapHub 会话（本地保留设备身份）。

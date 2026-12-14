@@ -653,7 +653,7 @@ export function ViewTrainerPage() {
         title="谱面实时编辑器"
         description="快速调整训练参数，预览只写入 OPP 暂存区，确认后再导入 osu!。"
       />
-      {error ? <Card className="p-4 text-sm text-red-200">{error}</Card> : null}
+      {error ? <Card className="opp-motion-arrive p-4 text-sm text-red-200" role="alert">{error}</Card> : null}
       {!timeline ? (
         <Card className="h-48 animate-pulse" />
       ) : (

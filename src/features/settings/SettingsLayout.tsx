@@ -1,3 +1,4 @@
+import { SelectionIndicator } from "../../shared/components/SelectionIndicator";
 import { MotionSurface } from "../../shared/components/MotionSurface";
 import { RouteDialog } from "../../shared/components/RouteDialog";
 import {
@@ -54,16 +55,18 @@ export function SettingsLayout({ children, activeCategory, onCategoryChange }: S
 
               return (
                 <button
+                  aria-current={isActive ? "true" : undefined}
                   key={category.id}
                   onClick={() => onCategoryChange(category.id)}
                   className={cn(
-                    "flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors",
+                    "relative flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors",
                     isActive
                       ? "bg-[var(--theme-primary)]/15 text-[var(--theme-primary)] shadow-sm"
                       : "text-slate-300 hover:bg-white/[0.05] hover:text-white"
                   )}
                   type="button"
                 >
+                  {isActive && <SelectionIndicator edge="left" group="settings-category" />}
                   <Icon className="size-4 shrink-0" />
                   <span className="truncate">{category.label}</span>
                 </button>

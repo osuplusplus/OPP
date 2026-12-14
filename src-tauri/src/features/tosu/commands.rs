@@ -30,25 +30,22 @@ async fn api_reachable(base: &str) -> bool {
         .is_ok()
 }
 
-/// 汇总 tosu 与歌词代理的安装、运行状态；Linux 下安装判定可回退 PATH 发现。
+/// Linux 的托管路径与实际启动逻辑保持一致，外部实例仍由 API 和进程探测发现。
 fn current_status(state: &AppState, settings: &AppSettings, api_reachable: bool) -> TosuStatus {
-    let configured_valid = settings
-        .tosu_executable_path
-        .as_ref()
-        .is_some_and(|path| service::validate_executable(PathBuf::from(path).as_path()).is_ok());
-    // Linux：PATH 中能找到 tosu 即视为已安装（启动时经 pkexec/sudo 提权），
-    // 显示时也回退到 PATH 解析出的绝对路径。
     #[cfg(not(windows))]
     let (installed, executable_path) = {
-        let from_path = crate::infrastructure::platform::find_in_path("tosu")
+        let path = service::managed_tosu_path()
+            .ok()
             .map(|path| path.display().to_string());
-        (
-            configured_valid || from_path.is_some(),
-            settings.tosu_executable_path.clone().or(from_path),
-        )
+        (path.is_some(), path)
     };
     #[cfg(windows)]
-    let (installed, executable_path) = (configured_valid, settings.tosu_executable_path.clone());
+    let (installed, executable_path) = {
+        let configured_valid = settings.tosu_executable_path.as_ref().is_some_and(|path| {
+            service::validate_executable(PathBuf::from(path).as_path()).is_ok()
+        });
+        (configured_valid, settings.tosu_executable_path.clone())
+    };
     let owned_by_opp = service::is_owned_running(&state.tosu);
     let lyrics_configured_valid =
         settings
@@ -195,7 +192,7 @@ pub fn start_managed_tosu(state: &AppState, app: AppHandle) -> CommandResult<()>
 /// 供前端调用的 Tauri 命令：停止受应用管理的服务。
 /// 前端输入在命令层反序列化；失败统一通过 `CommandResult` 返回可展示的原因。
 pub async fn stop_tosu(state: State<'_, AppState>, app: AppHandle) -> CommandResult<()> {
-    // pkexec 认证会阻塞到用户在弹窗输入密码，放进 blocking 线程避免卡住 UI。
+    // 回收托管子进程时避免阻塞 UI。
     let runtime = state.tosu.clone();
     tauri::async_runtime::spawn_blocking(move || service::stop(&runtime, &app))
         .await

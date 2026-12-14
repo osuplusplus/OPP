@@ -1,7 +1,9 @@
 //! 请求校验、运行时选项组装、查询/推荐响应聚合与错误映射。
 //! 聚合逻辑负责把多个种子的最近邻结果去重、排除后合并为一份推荐列表。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
+
+use osu_difficulty_runtime::recommendation::{SeedExclusions, rank_recommendations};
 
 use osu_difficulty_runtime::{
     DifficultyWeights, ManiaBeatmapMetadata, ManiaFeatureRecord, ManiaGameMod, ManiaMmaRecord,
@@ -325,17 +327,12 @@ pub fn recommendation_response_from_runtime(
     excluded_beatmap_ids: &HashSet<u64>,
 ) -> SimilarityRecommendationResponse {
     let seed_count = batches.len();
-    let seed_ids = batches
-        .iter()
-        .map(|(target, _)| target.record.beatmap_id)
-        .collect::<HashSet<_>>();
-    let seed_sets = batches
-        .iter()
-        .map(|(target, _)| target.record.beatmapset_id)
-        .filter(|beatmapset_id| *beatmapset_id != 0)
-        .collect::<HashSet<_>>();
-    // 键为“去重键”，值为该键当前最优（距离最小）的推荐候选。
-    let mut nearest_by_set = HashMap::<(bool, u64), SimilarityRecommendationResult>::new();
+    let seeds = SeedExclusions::new(
+        batches
+            .iter()
+            .map(|(target, _)| (target.record.beatmap_id, target.record.beatmapset_id)),
+    );
+    let mut candidates = Vec::new();
     let mut dynamic_profiles = Vec::new();
 
     for (target, response) in batches {
@@ -349,13 +346,10 @@ pub fn recommendation_response_from_runtime(
         for result in response.results {
             // 跳过黑名单、种子自身以及与任何种子同谱面集的其他难度。
             if excluded_beatmap_ids.contains(&result.record.beatmap_id)
-                || seed_ids.contains(&result.record.beatmap_id)
-                || (result.record.beatmapset_id != 0
-                    && seed_sets.contains(&result.record.beatmapset_id))
+                || seeds.contains(result.record.beatmap_id, result.record.beatmapset_id)
             {
                 continue;
             }
-            let key = recommendation_key(result.record.beatmapset_id, result.record.beatmap_id);
             let recommendation = SimilarityRecommendationResult {
                 result: SimilarityResult {
                     beatmap: beatmap_from_parts(result.metadata, result.record),
@@ -365,15 +359,24 @@ pub fn recommendation_response_from_runtime(
                 },
                 recommended_by: recommended_by.clone(),
             };
-            if should_replace_standard(nearest_by_set.get(&key), &recommendation) {
-                nearest_by_set.insert(key, recommendation);
-            }
+            candidates.push(recommendation);
         }
     }
 
-    let mut results = nearest_by_set.into_values().collect::<Vec<_>>();
-    results.sort_by(compare_standard_recommendations);
-    results.truncate(result_limit);
+    let results = rank_recommendations(
+        candidates,
+        result_limit,
+        |value| {
+            (
+                0,
+                value.result.beatmap.beatmap_id,
+                value.result.beatmap.beatmapset_id,
+            )
+        },
+        compare_standard_recommendations,
+    )
+    .remove(&0)
+    .unwrap_or_default();
 
     SimilarityRecommendationResponse::Osu {
         kind,
@@ -394,19 +397,14 @@ pub fn mania_recommendation_response_from_runtime(
     excluded_beatmap_ids: &HashSet<u64>,
 ) -> SimilarityRecommendationResponse {
     let seed_count = batches.len();
-    let seed_ids = batches
-        .iter()
-        .map(|(target, _)| target.record.beatmap_id)
-        .collect::<HashSet<_>>();
-    let seed_sets = batches
-        .iter()
-        .map(|(target, _)| target.record.beatmapset_id)
-        .filter(|beatmapset_id| *beatmapset_id != 0)
-        .collect::<HashSet<_>>();
+    let seeds = SeedExclusions::new(
+        batches
+            .iter()
+            .map(|(target, _)| (target.record.beatmap_id, target.record.beatmapset_id)),
+    );
     // 各键数实际参与的种子数，用于分组结果里的 seed_count。
     let mut seeds_by_key = BTreeMap::<u8, usize>::from([(4, 0), (6, 0), (7, 0)]);
-    let mut nearest_by_key =
-        BTreeMap::<u8, HashMap<(bool, u64), ManiaSimilarityRecommendationResult>>::new();
+    let mut candidates = Vec::new();
 
     for (target, results) in batches {
         let key_count = target.record.key_count;
@@ -417,18 +415,14 @@ pub fn mania_recommendation_response_from_runtime(
             target.game_mod,
             target.pattern,
         );
-        let nearest_by_set = nearest_by_key.entry(key_count).or_default();
         for result in results {
             // 候选必须与种子同键数，且不得命中黑名单、种子自身或种子同谱面集。
             if result.record.key_count != key_count
                 || excluded_beatmap_ids.contains(&result.record.beatmap_id)
-                || seed_ids.contains(&result.record.beatmap_id)
-                || (result.record.beatmapset_id != 0
-                    && seed_sets.contains(&result.record.beatmapset_id))
+                || seeds.contains(result.record.beatmap_id, result.record.beatmapset_id)
             {
                 continue;
             }
-            let key = recommendation_key(result.record.beatmapset_id, result.record.beatmap_id);
             let recommendation = ManiaSimilarityRecommendationResult {
                 result: ManiaSimilarityResult {
                     beatmap: mania_beatmap_from_parts(
@@ -442,22 +436,26 @@ pub fn mania_recommendation_response_from_runtime(
                 },
                 recommended_by: recommended_by.clone(),
             };
-            if should_replace_mania(nearest_by_set.get(&key), &recommendation) {
-                nearest_by_set.insert(key, recommendation);
-            }
+            candidates.push(recommendation);
         }
     }
 
+    let mut ranked = rank_recommendations(
+        candidates,
+        result_limit,
+        |value| {
+            (
+                value.result.beatmap.key_count,
+                value.result.beatmap.beatmap_id,
+                value.result.beatmap.beatmapset_id,
+            )
+        },
+        compare_mania_recommendations,
+    );
     let groups = [4, 6, 7]
         .into_iter()
         .map(|key_count| {
-            let mut results = nearest_by_key
-                .remove(&key_count)
-                .unwrap_or_default()
-                .into_values()
-                .collect::<Vec<_>>();
-            results.sort_by(compare_mania_recommendations);
-            results.truncate(result_limit);
+            let results = ranked.remove(&key_count).unwrap_or_default();
             ManiaSimilarityRecommendationGroup {
                 key_count,
                 seed_count: seeds_by_key.get(&key_count).copied().unwrap_or_default(),
@@ -474,24 +472,6 @@ pub fn mania_recommendation_response_from_runtime(
     }
 }
 
-/// 去重键：有谱面集 ID 时按键集去重（同图不同难度只留一张），
-/// 无谱面集 ID 的记录退回按谱面 ID，避免被错误合并。
-fn recommendation_key(beatmapset_id: u64, beatmap_id: u64) -> (bool, u64) {
-    if beatmapset_id == 0 {
-        (false, beatmap_id)
-    } else {
-        (true, beatmapset_id)
-    }
-}
-
-/// 仅当候选排序严格更优时才替换，打平时保留先到的候选以保证结果稳定。
-fn should_replace_standard(
-    current: Option<&SimilarityRecommendationResult>,
-    candidate: &SimilarityRecommendationResult,
-) -> bool {
-    current.is_none_or(|current| compare_standard_recommendations(candidate, current).is_lt())
-}
-
 /// standard 排序：最终距离优先，距离相等按谱面 ID 保证确定性。
 fn compare_standard_recommendations(
     left: &SimilarityRecommendationResult,
@@ -506,14 +486,6 @@ fn compare_standard_recommendations(
                 .beatmap_id
                 .cmp(&right.result.beatmap.beatmap_id)
         })
-}
-
-/// `should_replace_standard` 的 Mania 版本。
-fn should_replace_mania(
-    current: Option<&ManiaSimilarityRecommendationResult>,
-    candidate: &ManiaSimilarityRecommendationResult,
-) -> bool {
-    current.is_none_or(|current| compare_mania_recommendations(candidate, current).is_lt())
 }
 
 /// Mania 排序：最终距离 → skill 分量 → 家族/键型匹配层级 → 谱面 ID。

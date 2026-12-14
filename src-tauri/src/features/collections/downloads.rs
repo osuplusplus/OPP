@@ -18,6 +18,7 @@ use super::{
     service::{LocalPresenceCacheEntry, cached_local_presence, touch},
     task::{check_collection_cancel, emit_collection_progress},
 };
+use crate::tools::archive_guard::is_suspicious_compression_ratio;
 use crate::{
     domain::Ruleset,
     error::{CommandError, CommandResult},
@@ -27,27 +28,13 @@ use crate::{
 };
 
 // 曲包处理防护上限：数量、单包与累计体积、文件数、压缩比，拦截异常归档与解压炸弹。
+// 压缩比阈值与受限拷贝工具由 tools::archive_guard 统一提供（皮肤包、镜像
+// 元数据读取共用同一套阈值）。
 const MAX_INSTALL_ARCHIVES: usize = 500;
 const MAX_ARCHIVE_COMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_ARCHIVE_FILES: usize = 10_000;
 const MAX_OSU_FILE_BYTES: u64 = 16 * 1024 * 1024;
-// 压缩比仅对展开后 ≥ 4 MB 的大文件校验：纯文本 .osu 常在几 KB 级别达到 >200:1，
-// 不设大小门槛会误杀正常曲包；真炸弹仍有 4 MB 门槛与 1 GB 累计展开上限兜底。
-const MIN_COMPRESSION_CHECK_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_COMPRESSION_RATIO: u64 = 200;
 const MAX_INSTALL_EXPANDED_BYTES: u64 = 1024 * 1024 * 1024;
-
-/// 判定单个压缩包内文件的压缩比是否可疑（疑似解压炸弹）。
-pub(super) fn is_suspicious_compression_ratio(uncompressed: u64, compressed: u64) -> bool {
-    if uncompressed == 0 {
-        return false;
-    }
-    if compressed == 0 {
-        return true;
-    }
-    uncompressed >= MIN_COMPRESSION_CHECK_BYTES
-        && uncompressed > compressed.saturating_mul(MAX_COMPRESSION_RATIO)
-}
 
 /// 判定收藏条目是否匹配指定的导入模式范围。
 ///
@@ -532,9 +519,18 @@ pub(crate) fn install_job_downloads(
     };
     for path in archive_paths {
         check_collection_cancel(cancel)?;
-        let archive = zip::ZipArchive::new(BufReader::new(fs::File::open(&path)?))
+        // 声明值只用于估算分组（.osu 预读和解压各一次）。每组另按实际读取限额。
+        let mut archive = zip::ZipArchive::new(BufReader::new(fs::File::open(&path)?))
             .map_err(|error| CommandError::new("INVALID_ARCHIVE", error.to_string()))?;
-        let bytes = archive.decompressed_size().unwrap_or(u128::MAX);
+        let mut bytes = archive.decompressed_size().unwrap_or(u128::MAX);
+        for index in 0..archive.len().min(MAX_ARCHIVE_FILES) {
+            let file = archive
+                .by_index_raw(index)
+                .map_err(|error| CommandError::new("INVALID_ARCHIVE", error.to_string()))?;
+            if file.name().to_ascii_lowercase().ends_with(".osu") {
+                bytes = bytes.saturating_add(u128::from(file.size()));
+            }
+        }
         if !group.is_empty()
             && expanded.saturating_add(bytes) > u128::from(MAX_INSTALL_EXPANDED_BYTES)
         {
@@ -618,7 +614,7 @@ pub(crate) fn install_downloads(
         .beatmap_root
         .unwrap_or_else(|| stable_root.join("Songs"));
     fs::create_dir_all(&songs_root)?;
-    let mut task_expanded_size = 0u64;
+    let mut remaining = MAX_INSTALL_EXPANDED_BYTES;
     report(
         "installing",
         0,
@@ -653,55 +649,14 @@ pub(crate) fn install_downloads(
                 "曲包内文件数量超出限制",
             ));
         }
-        let mut archive_maps = Vec::<(Option<i32>, DownloadedBeatmap)>::new();
-        for index in 0..archive.len() {
-            check_collection_cancel(cancel)?;
-            let mut file = archive
-                .by_index(index)
-                .map_err(|error| CommandError::new("INVALID_ARCHIVE", error.to_string()))?;
-            task_expanded_size = task_expanded_size.saturating_add(file.size());
-            if task_expanded_size > MAX_INSTALL_EXPANDED_BYTES {
-                return Err(CommandError::new(
-                    "INVALID_ARCHIVE",
-                    "本次任务的累计展开体积超过 1 GB",
-                ));
-            }
-            // 展开体积 ≥ 4 MB 且压缩比超过 200 倍（或压缩大小为零）时，视为解压炸弹。
-            if is_suspicious_compression_ratio(file.size(), file.compressed_size()) {
-                return Err(CommandError::new(
-                    "INVALID_ARCHIVE",
-                    format!("曲包包含压缩比异常的文件：{}", file.name()),
-                ));
-            }
-            if !file.name().to_ascii_lowercase().ends_with(".osu") {
-                continue;
-            }
-            if file.size() > MAX_OSU_FILE_BYTES {
-                return Err(CommandError::new(
-                    "INVALID_ARCHIVE",
-                    "单个 .osu 文件不得超过 16 MB",
-                ));
-            }
-            let mut map_bytes = Vec::with_capacity(file.size() as usize);
-            (&mut file)
-                .take(MAX_OSU_FILE_BYTES + 1)
-                .read_to_end(&mut map_bytes)?;
-            if map_bytes.len() as u64 > MAX_OSU_FILE_BYTES {
-                return Err(CommandError::new(
-                    "INVALID_ARCHIVE",
-                    "单个 .osu 文件不得超过 16 MB",
-                ));
-            }
-            let (beatmap_id, map) = parse_archive_beatmap(&map_bytes);
-            archive_maps.push((beatmap_id, map));
-        }
-        // 解压进 Songs：已安装同前缀目录的曲包跳过；若开启了自动清理，先释放文件句柄再删除 .osz。
+        let archive_maps = read_archive_maps(&mut archive, cancel, &mut remaining)?;
         if extract_into_songs(
             &songs_root,
             &archive_path,
             &mut archive,
             &archive_maps,
             cancel,
+            &mut remaining,
         )? {
             if rebuild_osu_db && extracted_sets == 0 {
                 state.collections.update(|file| {
@@ -1051,15 +1006,73 @@ pub(super) fn apply_downloaded_maps(
     (resolved_entries, unresolved_entries)
 }
 
-/// 把单个 .osz 曲包解压进 Songs 目录；已安装同前缀目录时跳过（返回 false）。
-/// 目录名沿用 stable 的 `{BeatmapSetID} {Artist} - {Title}` 约定；条目路径经
-/// zip 的 `enclosed_name` 校验（拒绝绝对路径与 `..` 越界），未通过则跳过该条目。
+/// 预读与解压共用批次余额。即使 CRC 校验、写入或后续发布失败，已读字节也不退还。
+fn copy_archive_entry(
+    file: &mut zip::read::ZipFile<'_, BufReader<fs::File>>,
+    output: &mut impl std::io::Write,
+    remaining: &mut u64,
+) -> CommandResult<()> {
+    let expected = file.size();
+    if expected > *remaining {
+        return Err(CommandError::new("INVALID_ARCHIVE", "累计展开体积超出限制"));
+    }
+    let mut input = file.by_ref().take(expected);
+    let result = std::io::copy(&mut input, output);
+    *remaining -= expected - input.limit();
+    let copied = result?;
+    // 验证流已结束并触发 CRC 校验。谎报大小时至多探测一个额外字节，绝不写入。
+    let extra = file.read(&mut [0])?;
+    *remaining = remaining.saturating_sub(extra as u64);
+    if copied != expected || extra != 0 {
+        return Err(CommandError::new(
+            "INVALID_ARCHIVE",
+            format!("曲包文件体积与记录不符：{}", file.name()),
+        ));
+    }
+    Ok(())
+}
+
+fn read_archive_maps(
+    archive: &mut zip::ZipArchive<BufReader<fs::File>>,
+    cancel: &AtomicBool,
+    remaining: &mut u64,
+) -> CommandResult<Vec<(Option<i32>, DownloadedBeatmap)>> {
+    let mut maps = Vec::new();
+    for index in 0..archive.len() {
+        check_collection_cancel(cancel)?;
+        let mut file = archive
+            .by_index(index)
+            .map_err(|error| CommandError::new("INVALID_ARCHIVE", error.to_string()))?;
+        if is_suspicious_compression_ratio(file.size(), file.compressed_size()) {
+            return Err(CommandError::new(
+                "INVALID_ARCHIVE",
+                format!("曲包包含压缩比异常的文件：{}", file.name()),
+            ));
+        }
+        if !file.name().to_ascii_lowercase().ends_with(".osu") {
+            continue;
+        }
+        if file.size() > MAX_OSU_FILE_BYTES {
+            return Err(CommandError::new(
+                "INVALID_ARCHIVE",
+                "单个 .osu 文件不得超过 16 MB",
+            ));
+        }
+        let mut bytes = Vec::new();
+        copy_archive_entry(&mut file, &mut bytes, remaining)?;
+        maps.push(parse_archive_beatmap(&bytes));
+    }
+    Ok(maps)
+}
+
+/// 把单个 .osz 曲包解压进 Songs 目录；已安装同前缀目录或无 ID 时返回 false。
 fn extract_into_songs(
     songs_root: &Path,
     archive_path: &Path,
     archive: &mut zip::ZipArchive<BufReader<fs::File>>,
     maps: &[(Option<i32>, DownloadedBeatmap)],
     cancel: &AtomicBool,
+    remaining: &mut u64,
 ) -> CommandResult<bool> {
     // 谱面集 ID 优先取包内解析结果，老格式回退到文件名前缀（下载命名保证以 ID 开头）。
     let set_id = maps
@@ -1107,6 +1120,12 @@ fn extract_into_songs(
             let mut file = archive
                 .by_index(index)
                 .map_err(|error| CommandError::new("INVALID_ARCHIVE", error.to_string()))?;
+            if is_suspicious_compression_ratio(file.size(), file.compressed_size()) {
+                return Err(CommandError::new(
+                    "INVALID_ARCHIVE",
+                    format!("曲包包含压缩比异常的文件：{}", file.name()),
+                ));
+            }
             let Some(relative) = file.enclosed_name() else {
                 continue;
             };
@@ -1119,17 +1138,19 @@ fn extract_into_songs(
                 fs::create_dir_all(parent)?;
             }
             let mut output = fs::File::create(&target)?;
-            std::io::copy(&mut file, &mut output)?;
+            copy_archive_entry(&mut file, &mut output, remaining)?;
         }
         check_collection_cancel(cancel)?;
         fs::rename(&staging, &destination)?;
         Ok::<_, CommandError>(())
     })();
-    if extracted.is_err() {
-        let _ = fs::remove_dir_all(staging);
+    match extracted {
+        Ok(()) => Ok(true),
+        Err(error) => {
+            let _ = fs::remove_dir_all(staging);
+            Err(error)
+        }
     }
-    extracted?;
-    Ok(true)
 }
 
 /// 独立的 stable 导入入口（供下载完成后的自动导入与“导入游戏”按钮复用）：
@@ -1147,6 +1168,25 @@ pub(crate) fn import_archives_with_cancel(
     archive_paths: &[String],
     cancel: &AtomicBool,
 ) -> CommandResult<(usize, Vec<String>)> {
+    import_archives_with_budget(state, archive_paths, cancel, MAX_INSTALL_EXPANDED_BYTES)
+}
+
+/// 按“实际解压字节”的批量累计预算导入：包括预读和失败包已读字节，
+/// 超限后干净停止（已解压内容保留，重新导入时 `extract_into_songs` 的
+/// 已安装检测会跳过既有谱面集、从剩余部分继续），不回滚不破坏有效内容。
+/// 预算参数可注入，测试用小预算验证停止行为。
+pub(crate) fn import_archives_with_budget(
+    state: &AppState,
+    archive_paths: &[String],
+    cancel: &AtomicBool,
+    max_batch_bytes: u64,
+) -> CommandResult<(usize, Vec<String>)> {
+    if archive_paths.len() > MAX_INSTALL_ARCHIVES {
+        return Err(CommandError::new(
+            "COLLECTION_ARCHIVE_LIMIT",
+            "单次最多处理 500 个曲包",
+        ));
+    }
     let resolved = state.local_analysis.resolved_source(LocalClient::Stable)?;
     let Some(root) = resolved
         .status
@@ -1164,8 +1204,15 @@ pub(crate) fn import_archives_with_cancel(
     fs::create_dir_all(&songs_root)?;
     let mut handled = 0usize;
     let mut failures = Vec::new();
+    let mut remaining = max_batch_bytes;
     for value in archive_paths {
         if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        if remaining == 0 {
+            failures.push(
+                "已达单次导入累计展开体积上限，剩余曲包未处理；再次导入会跳过已安装谱面并继续处理剩余部分".into(),
+            );
             break;
         }
         let path = PathBuf::from(value);
@@ -1179,6 +1226,13 @@ pub(crate) fn import_archives_with_cancel(
             continue;
         }
         let result = (|| -> CommandResult<bool> {
+            // 单包压缩体积与其他曲包入口同一上限；超限按单个失败记录，不中断整批。
+            if fs::metadata(&path)?.len() > MAX_ARCHIVE_COMPRESSED_BYTES {
+                return Err(CommandError::new(
+                    "INVALID_ARCHIVE",
+                    "单个曲包压缩体积不得超过 512 MB",
+                ));
+            }
             let archive_file = fs::File::open(&path)?;
             let mut archive = zip::ZipArchive::new(BufReader::new(archive_file))
                 .map_err(|error| CommandError::new("INVALID_ARCHIVE", error.to_string()))?;
@@ -1188,21 +1242,15 @@ pub(crate) fn import_archives_with_cancel(
                     "曲包内文件数量超出限制",
                 ));
             }
-            let mut maps = Vec::new();
-            for index in 0..archive.len() {
-                let mut file = archive
-                    .by_index(index)
-                    .map_err(|error| CommandError::new("INVALID_ARCHIVE", error.to_string()))?;
-                if !file.name().to_ascii_lowercase().ends_with(".osu")
-                    || file.size() > MAX_OSU_FILE_BYTES
-                {
-                    continue;
-                }
-                let mut map_bytes = Vec::with_capacity(file.size() as usize);
-                file.read_to_end(&mut map_bytes)?;
-                maps.push(parse_archive_beatmap(&map_bytes));
-            }
-            extract_into_songs(&songs_root, &path, &mut archive, &maps, cancel)
+            let maps = read_archive_maps(&mut archive, cancel, &mut remaining)?;
+            extract_into_songs(
+                &songs_root,
+                &path,
+                &mut archive,
+                &maps,
+                cancel,
+                &mut remaining,
+            )
         })();
         match result {
             Ok(_) => handled += 1,

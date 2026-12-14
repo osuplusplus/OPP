@@ -1,3 +1,4 @@
+import { prefersReducedMotion } from "../../../shared/lib/motionPreference";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -78,7 +79,7 @@ export function BeatmapPreviewCard({ embeddedBid, embeddedBeatmapset }: { embedd
     if (!linkedBid) return;
     window.setTimeout(() => {
       const target = document.getElementById("beatmap-preview");
-      if (typeof target?.scrollIntoView === "function") target.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (typeof target?.scrollIntoView === "function") target.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "center" });
       void inspect(linkedBid);
     }, 0);
   }, [inspect, linkedBid]);

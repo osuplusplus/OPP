@@ -1,9 +1,10 @@
 import { Database, FolderOpen, RotateCcw } from "lucide-react";
 import type { ReactNode } from "react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AppDialog } from "../../shared/components/AppDialog";
 import { Button, Card, SectionTitle } from "../../shared/components/ui";
 import type { LocalDatabaseStatus } from "../../shared/types/osu";
+import { markStartup } from "../../shared/lib/performance";
 import { useLocalDatabaseAction, useLocalDatabaseStatus, useLocalLibraryStorage, useMigrateLocalLibrary } from "./api";
 
 function DatabaseDetails({ status }: { status: LocalDatabaseStatus }) {
@@ -37,6 +38,10 @@ export function LocalDatabaseGate({ children }: { children: ReactNode }) {
   const query = useLocalDatabaseStatus();
   const action = useLocalDatabaseAction();
   const [skipped, setSkipped] = useState(false);
+  const phase = query.data?.phase;
+  useEffect(() => {
+    if (skipped || phase === "ready") markStartup("database_gate_open", skipped ? "skipped" : "ready");
+  }, [phase, skipped]);
   if (skipped || query.data?.phase === "ready") return children;
   if (query.isPending) return <main className="grid min-h-screen place-items-center"><p role="status" className="text-sm text-slate-400">正在打开本地数据库…</p></main>;
   const error = (action.error ?? query.error ?? query.data?.error)?.message;

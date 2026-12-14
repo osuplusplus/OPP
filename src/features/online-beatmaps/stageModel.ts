@@ -22,9 +22,13 @@ export function onlineResultsTitle(query: OnlineBeatmapSearchQuery) {
   return [query.query, query.title, query.title_unicode, query.artist, query.mapper, query.source, query.tags, query.difficulty].some((value) => value.trim()) ? "搜索结果" : "在线谱面";
 }
 
-export function searchSameTitle(query: OnlineBeatmapSearchQuery, set: OnlineBeatmapset): OnlineBeatmapSearchQuery {
-  const originalTitle = set.title_unicode?.trim();
-  return { ...query, query: "", title: originalTitle ? "" : set.title, title_unicode: originalTitle || "", sort: "relevance_desc", cursor_string: null };
+export type StageSearchField = "artist" | "title" | "mapper";
+
+export function searchStageMetadata(query: OnlineBeatmapSearchQuery, set: OnlineBeatmapset, field: StageSearchField): OnlineBeatmapSearchQuery {
+  const next = { ...query, query: "", sort: "relevance_desc", cursor_string: null };
+  if (field === "artist") return { ...next, artist: displayArtist(set) };
+  if (field === "mapper") return { ...next, mapper: set.creator };
+  return { ...next, title: displayTitle(set), title_unicode: "" };
 }
 export function pickRandomBeatmapset(items: OnlineBeatmapset[], currentId: number | null, random = Math.random) {
   const candidates = items.length > 1 ? items.filter((item) => item.id !== currentId) : items;

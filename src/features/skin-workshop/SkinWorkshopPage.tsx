@@ -1,6 +1,5 @@
 import { useDeferredValue, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   ArrowLeft,
   AudioLines,
@@ -33,7 +32,7 @@ import type {
   SkinWorkshopAction,
   SkinWorkshopWriteMode,
 } from "../../shared/types/osu";
-import { useLocalSkins } from "../local-analysis/api";
+import { localIndexStatusKey, useLocalLibraryIndex, useLocalSkins } from "../local-analysis/api";
 import {
   useWorkshopConfig,
   useWorkshopPart,
@@ -121,16 +120,18 @@ function WriteModeDialog({ copyName, imported, skinName, onCancel, onChangeName,
 
 export function SkinWorkshopPage() {
   const { client } = useMode();
-  const reduceMotion = useReducedMotion();
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
-  const skinsQuery = useLocalSkins({ client, search: deferredSearch, sort: "name", direction: "asc", offset: 0, limit: 200 }, true);
+  const index = useLocalLibraryIndex(client);
+  const indexError = index.restoreError ?? index.taskError ?? index.statusQuery.error?.message;
+  const skinsQuery = useLocalSkins({ client, search: deferredSearch, sort: "name", direction: "asc", offset: 0, limit: 200 }, index.canRead);
   const [importedSkin, setImportedSkin] = useState<LocalSkinSummary | null>(null);
+  const localSkins = index.canRead ? skinsQuery.data?.items : undefined;
   const skins = useMemo(() => {
-    const local = skinsQuery.data?.items ?? [];
+    const local = localSkins ?? [];
     return importedSkin && client === "stable" ? [importedSkin, ...local.filter((skin) => skin.resource.resource_id !== importedSkin.resource.resource_id)] : local;
-  }, [client, importedSkin, skinsQuery.data?.items]);
+  }, [client, importedSkin, localSkins]);
   const [openedSkinId, setOpenedSkinId] = useState<string | null>(null);
   const openedSkin = skins.find((skin) => skin.resource.resource_id === openedSkinId) ?? null;
   const [manualPartKey, setManualPartKey] = useState<string | null>(null);
@@ -157,7 +158,6 @@ export function SkinWorkshopPage() {
     .find((section) => section.name.toLowerCase() === "general")
     ?.entries.find((entry) => entry.key.toLowerCase() === "animationframerate")?.value) || 12));
 
-  const transition = reduceMotion ? { duration: 0 } : { duration: 0.18, ease: "easeOut" as const };
   const refreshWorkshop = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["skin-workshop-tree"] }),
@@ -170,12 +170,13 @@ export function SkinWorkshopPage() {
     setWorking(true);
     setActionError(null);
     try {
-      await desktopApi.scanLocalSource(client, false);
+      await desktopApi.scanLocalSource(client, Boolean(index.restoreError || index.taskError));
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["local-skins"] }),
         queryClient.invalidateQueries({ queryKey: ["local-skin-detail"] }),
         queryClient.invalidateQueries({ queryKey: ["local-skin-preview"] }),
         queryClient.invalidateQueries({ queryKey: ["local-skin-asset"] }),
+        queryClient.invalidateQueries({ queryKey: localIndexStatusKey }),
         refreshWorkshop(),
       ]);
     } catch (error) {
@@ -307,31 +308,33 @@ export function SkinWorkshopPage() {
     finally { setWorking(false); }
   };
 
-  if (skinsQuery.isLoading) return <><PageHeader title="Skin Workshop" /><Skeleton className="h-[650px] rounded-3xl" /></>;
-  if (skinsQuery.error) return <><PageHeader title="Skin Workshop" /><ErrorPanel error={skinsQuery.error} onRetry={() => skinsQuery.refetch()} /></>;
+  const libraryNotice = indexError ? <div className="mb-4 rounded-xl border border-amber-300/20 px-4 py-3 text-sm" role="alert">
+    <p>本地索引异常：{indexError}</p>
+    <Button disabled={working} onClick={() => void refreshLibrary()}>重新扫描当前客户端</Button>
+  </div> : index.loading || skinsQuery.isLoading ? <p role="status" className="mb-4">正在读取本地皮肤索引…</p>
+    : skinsQuery.error ? <ErrorPanel error={skinsQuery.error} onRetry={() => skinsQuery.refetch()} /> : null;
 
   if (client === "lazer") {
-    return <div><PageHeader title="Skin Workshop" />{openedSkinId ? <LazerReadOnly onSelect={setOpenedSkinId} selected={openedSkinId} skins={skins} /> : <div className="grid auto-rows-fr gap-4 md:grid-cols-2 xl:grid-cols-3">{skins.map((skin) => <SkinCover key={skin.resource.resource_id} onOpen={() => setOpenedSkinId(skin.resource.resource_id)} onReveal={() => void revealSkin(skin)} skin={skin} />)}</div>}</div>;
+    return <div><PageHeader title="Skin Workshop" />{libraryNotice}{openedSkinId ? <LazerReadOnly onSelect={setOpenedSkinId} selected={openedSkinId} skins={skins} /> : <div className="grid auto-rows-fr gap-4 md:grid-cols-2 xl:grid-cols-3">{skins.map((skin) => <SkinCover key={skin.resource.resource_id} onOpen={() => setOpenedSkinId(skin.resource.resource_id)} onReveal={() => void revealSkin(skin)} skin={skin} />)}</div>}{actionError ? <p role="alert">{errorMessage(actionError)}</p> : null}</div>;
   }
 
   return (
     <div>
       <PageHeader title="Skin Workshop" actions={openedSkin ? <Button className="min-h-11 border-white/20 px-5 text-base" onClick={returnToLibrary} variant="primary"><ArrowLeft className="size-5" />返回全部皮肤</Button> : <Badge tone="cyan">选择 · 暂存 · 融合</Badge>} />
+      {libraryNotice}
       {actionError ? <div className={cn("mb-4 rounded-xl border px-4 py-3 text-sm", (actionError as CommandError).code === "MUTATION_COMPLETE" ? "border-emerald-300/20 bg-emerald-400/10 text-emerald-100" : "border-rose-300/20 bg-rose-400/10 text-rose-100")}>{errorMessage(actionError)}</div> : null}
-      <AnimatePresence mode="wait">
         {!openedSkin ? (
-          <motion.section animate={{ opacity: 1 }} exit={{ opacity: 0 }} initial={{ opacity: 0 }} key="library" transition={transition}>
+          <section className="opp-motion-arrive" key="library">
             <Card className="mb-6 overflow-hidden p-7"><div className="flex flex-col gap-6 lg:flex-row lg:items-center"><div className="min-w-0 flex-1"><p className="text-sm font-semibold text-[var(--theme-primary-light)]">Skin Workshop</p><h2 className="mt-2 text-3xl font-semibold tracking-tight text-white">选择要编辑的 Skin</h2><p className="mt-3 max-w-3xl text-base leading-7 text-slate-400">从本地皮肤库选择，或打开一个 .osk 安装包。</p></div><Button className="min-h-12 px-6 text-base" loading={working} onClick={() => void openPackage()} variant="primary"><PackageOpen className="size-5" />打开 .osk</Button></div></Card>
             <div className="mb-5 flex items-center gap-3"><div className="relative min-w-0 flex-1"><Search className="absolute left-4 top-1/2 size-5 -translate-y-1/2 text-slate-600" /><input aria-label="搜索 Skin" className="w-full rounded-2xl border border-white/[0.08] bg-black/20 py-3.5 pl-12 pr-4 text-base text-white outline-none transition-colors duration-300 focus:border-[var(--theme-primary)]" onChange={(event) => setSearch(event.target.value)} placeholder="搜索名称、作者或版本" value={search} /></div><Button aria-label="重新扫描 Skin" disabled={working} onClick={() => void refreshLibrary()} size="icon" title="重新扫描 Skin"><RefreshCw className={cn("size-4", working && "animate-spin")} /></Button></div>
-            {!skins.length ? <EmptyState icon={<Palette className="size-5" />} title="没有可用的 Stable Skin" description="请配置并扫描 Stable 目录，或者直接打开一个 .osk Skin 包。" /> : <div className="grid auto-rows-fr gap-5 md:grid-cols-2 xl:grid-cols-3">{skins.map((skin) => <SkinCover imported={skin.resource.resource_id.startsWith("package:skin:")} key={skin.resource.resource_id} onOpen={() => openSkin(skin)} onReveal={() => void revealSkin(skin)} skin={skin} />)}</div>}
-          </motion.section>
+            {skins.length ? <div className="grid auto-rows-fr gap-5 md:grid-cols-2 xl:grid-cols-3">{skins.map((skin) => <SkinCover imported={skin.resource.resource_id.startsWith("package:skin:")} key={skin.resource.resource_id} onOpen={() => openSkin(skin)} onReveal={() => void revealSkin(skin)} skin={skin} />)}</div> : !libraryNotice ? <EmptyState icon={<Palette className="size-5" />} title="没有可用的 Stable Skin" description="请配置并扫描 Stable 目录，或者直接打开一个 .osk Skin 包。" /> : null}
+          </section>
         ) : (
-          <motion.section animate={{ opacity: 1 }} exit={{ opacity: 0 }} initial={{ opacity: 0 }} key={openedSkin.resource.resource_id} transition={transition}>
+          <section className="opp-motion-arrive" key={openedSkin.resource.resource_id}>
             <Card className="mb-5 overflow-hidden bg-[radial-gradient(circle_at_90%_5%,rgba(255,106,167,.15),transparent_38%),rgba(255,255,255,.02)] p-7"><div className="flex items-start gap-5"><span className="grid size-16 shrink-0 place-items-center rounded-2xl border border-pink-300/15 bg-pink-300/10 text-pink-200"><Palette className="size-7" /></span><div className="min-w-0 flex-1"><div className="flex flex-wrap gap-2"><Badge tone="cyan">浏览与组合</Badge>{openedSkin.resource.resource_id.startsWith("package:skin:") ? <Badge tone="warning">临时 OSK 只能新建副本</Badge> : null}</div><h2 className="mt-3 truncate text-3xl font-semibold tracking-tight text-white">{openedSkin.name}</h2><p className="mt-2 text-base text-slate-400">{openedSkin.author} · {openedSkin.version}</p><p className="mt-3 text-sm text-slate-500">选择下方分类，查看并暂存想要组合的组件。</p></div></div></Card>
             {treeQuery.isLoading ? <Skeleton className="h-[520px] rounded-3xl" /> : treeQuery.error ? <ErrorPanel error={treeQuery.error} onRetry={() => treeQuery.refetch()} /> : showConfig ? <ConfigWorkspace client="stable" onApply={applyDirectAction} onStageEntry={stageConfig} skinId={openedSkin.resource.resource_id} /> : selectedPart ? <div><div className="mb-5 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-4"><Button className="min-h-10 border-white/15" onClick={() => { setManualPartKey(null); setSelectedAssetId(null); }}><ArrowLeft className="size-4" />总体预览</Button><div><h3 className="text-2xl font-semibold text-white">{selectedPart.label}</h3></div><Button onClick={() => stagePart(selectedPart)}><FolderGit2 className="size-4" />暂存整个部分</Button></div>{autoPartKey && !manualPartKey ? <div className="mb-4 rounded-2xl border border-cyan-300/20 bg-cyan-300/[0.07] px-5 py-4 text-sm text-cyan-100">已根据暂存区自动定位到对应部分。即使目标中没有该部分或组件，也可以从右下角直接添加。</div> : null}<section className="mb-7"><div className="mb-3 flex items-center gap-2"><FileImage className="size-5 text-pink-200" /><h4 className="text-lg font-semibold text-white">图片组件</h4><Badge>{imageGroups.length}</Badge>{imageResolution.hidden ? <span className="text-xs text-slate-500">优先显示 @2x 高清贴图，已隐藏 {imageResolution.hidden} 个普通分辨率副本</span> : null}</div>{imageGroups.length ? <div className="grid auto-rows-fr gap-4 md:grid-cols-2 xl:grid-cols-3">{imageGroups.map((group) => group.length > 1 ? <AnimatedAssetVisual active={group.some((asset) => selectedAsset?.asset_id === asset.asset_id)} assets={group} client="stable" frameRate={frameRate} key={group[0].logical_path} onSelect={(asset) => setSelectedAssetId(asset.asset_id)} onStage={stageAsset} skinId={openedSkin.resource.resource_id} /> : <AssetVisual active={selectedAsset?.asset_id === group[0].asset_id} asset={group[0]} client="stable" key={group[0].asset_id} onSelect={() => setSelectedAssetId(group[0].asset_id)} onStage={() => stageAsset(group[0])} skinId={openedSkin.resource.resource_id} />)}</div> : <Card className="p-6 text-sm text-slate-500">这个部分没有图片资源。</Card>}</section><section><div className="mb-3 flex items-center gap-2"><AudioLines className="size-5 text-cyan-200" /><h4 className="text-lg font-semibold text-white">音效组件</h4><Badge>{sounds.length}</Badge></div>{sounds.length ? <div className="grid auto-rows-fr gap-4 md:grid-cols-2">{sounds.map((asset) => <AssetVisual active={selectedAsset?.asset_id === asset.asset_id} asset={asset} client="stable" key={asset.asset_id} onSelect={() => setSelectedAssetId(asset.asset_id)} onStage={() => stageAsset(asset)} skinId={openedSkin.resource.resource_id} />)}</div> : <Card className="p-6 text-sm text-slate-500">这个部分没有音效资源。</Card>}</section></div> : <div><div className="mb-5 flex items-end justify-between gap-5"><div><p className="text-sm font-semibold text-[var(--theme-primary-light)]">总体预览</p><h3 className="mt-1 text-2xl font-semibold text-white">选择一个组成</h3><p className="mt-2 text-base text-slate-400">打开分类查看组件，或将整组内容拖到右下角。</p></div><Button onClick={() => setShowConfig(true)}><Settings2 className="size-4" />皮肤配置</Button></div><Card className="mb-5 grid gap-4 p-5 lg:grid-cols-[minmax(0,1fr)_minmax(240px,340px)_auto] lg:items-center"><div><div className="flex items-center gap-2"><WandSparkles className="size-5 text-pink-200" /><h4 className="text-lg font-semibold text-white">快速迁移 Mania 模式</h4></div><p className="mt-2 text-sm text-slate-500">迁移全部 Mania 配置节，并跟随 NoteImage、KeyImage、Stage、Lighting 引用复制自定义命名贴图、@2x 与动画帧。</p></div><select aria-label="Mania 来源 Skin" className="rounded-xl border border-white/[0.08] bg-black/25 px-4 py-3 text-sm text-white outline-none focus:border-[var(--theme-primary)]" onChange={(event) => setManiaSource(event.target.value)} value={maniaSource}><option value="">选择来源 Skin</option>{skins.filter((skin) => skin.resource.resource_id !== openedSkin.resource.resource_id).map((skin) => <option key={skin.resource.resource_id} value={skin.resource.resource_id}>{skin.name}</option>)}</select><Button disabled={!maniaSource} loading={working} onClick={() => void migrateMania()} variant="primary">迁移 Mania</Button></Card><div className="grid auto-rows-fr gap-4 md:grid-cols-2 xl:grid-cols-3">{treeQuery.data?.roots.map((node) => <PartCard key={node.part_id} node={node} onSelect={(value) => { setManualPartKey(value.part_key); setSelectedAssetId(null); }} onStage={stagePart} selected={null} />)}</div></div>}
-          </motion.section>
+          </section>
         )}
-      </AnimatePresence>
       <StagingTray canApply={canApply} collapsed={trayCollapsed} items={staged} onApply={(item) => void applyStaged(item)} onDropItem={handleDrop} onRemove={(id) => setStaged((current) => current.filter((item) => item.id !== id))} onToggle={() => setTrayCollapsed((value) => !value)} />
       {writeDialog ? <WriteModeDialog copyName={copyName} imported={writeDialog.imported} onCancel={() => closeWriteDialog(null)} onChangeName={setCopyName} onCreateCopy={() => closeWriteDialog({ mode: "create_copy", name: copyName.trim() })} onOverwrite={() => closeWriteDialog({ mode: "overwrite" })} skinName={writeDialog.skinName} /> : null}
       {working ? <div className="fixed inset-0 z-[105] grid place-items-center bg-black/20 pointer-events-none"><LoaderCircle className="size-8 animate-spin text-[var(--theme-primary-light)]" /></div> : null}

@@ -4,7 +4,7 @@ import { Database, Settings2 } from "lucide-react";
 import { Button } from "../../shared/components/ui";
 import { desktopApi } from "../../shared/lib/tauri";
 import type { CommandError, LocalScanProgress, OsuClient } from "../../shared/types/osu";
-import { useLocalSummary } from "../local-analysis/api";
+import { useLocalLibrarySummary } from "../local-analysis/api";
 
 const localSourcesKey = ["local-sources"] as const;
 const localSummaryKey = (client: OsuClient) => ["local-summary", client] as const;
@@ -19,7 +19,9 @@ export function LocalScanAction({ client, onConfigure, allowRescan = false }: { 
     queryFn: desktopApi.getLocalSources,
     staleTime: 30_000,
   });
-  const summaryQuery = useLocalSummary(client);
+  const index = useLocalLibrarySummary(client);
+  const { summaryQuery } = index;
+  const needsRecovery = Boolean(index.restoreError || index.taskError);
   const source = sourcesQuery.data?.find((item) => item.client === client);
 
   const refreshLocalData = useCallback(async () => {
@@ -64,7 +66,7 @@ export function LocalScanAction({ client, onConfigure, allowRescan = false }: { 
     setProgress(null);
     setError(null);
     try {
-      const summary = await desktopApi.scanLocalSource(client, false);
+      const summary = await desktopApi.scanLocalSource(client, needsRecovery);
       queryClient.setQueryData(localSummaryKey(client), summary);
       await refreshLocalData();
     } catch (caught) {
@@ -77,7 +79,8 @@ export function LocalScanAction({ client, onConfigure, allowRescan = false }: { 
     }
   };
 
-  if (summaryQuery.isPending || sourcesQuery.isLoading || (!allowRescan && summaryQuery.data)) return null;
+  if (index.loading || (index.canRead && summaryQuery.isPending) || sourcesQuery.isLoading
+      || (!allowRescan && summaryQuery.data && !needsRecovery)) return null;
 
   const needsConfiguration = !source?.valid;
   return (
@@ -97,7 +100,7 @@ export function LocalScanAction({ client, onConfigure, allowRescan = false }: { 
           ? "扫描失败，重试"
           : needsConfiguration
             ? "配置数据源"
-            : summaryQuery.data ? "更新本地索引" : "扫描本地数据"}
+            : needsRecovery ? "重建本地索引" : summaryQuery.data ? "更新本地索引" : "扫描本地数据"}
     </Button>
   );
 }

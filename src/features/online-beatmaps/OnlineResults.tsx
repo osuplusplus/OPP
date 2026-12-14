@@ -81,7 +81,7 @@ export function OnlineResults({ items, selectedId, queuedIds, total, sort, varia
       setViewport((current) => (top === current.top ? current : { ...current, top }));
     });
   };
-  return <section ref={panelRef} className={`online-results ${expanded ? "is-expanded" : ""}`} data-page-guide-online-results="true" aria-label={title}>
+  return <section ref={panelRef} className={`online-results opp-motion-arrive ${expanded ? "is-expanded" : ""}`} data-page-guide-online-results="true" aria-label={title}>
     <header className="online-results-header">
       <div className="online-results-label"><strong>{title}</strong><small>{items.length}{total !== null ? ` / ${total}` : ""}</small></div>
       <OnlineBeatmapSortBar compact sort={sort} onChange={onSort} />
@@ -122,8 +122,8 @@ export function OnlineResults({ items, selectedId, queuedIds, total, sort, varia
             }} />;
         })}
       </div>
-      {!items.length && !loading && !error ? <p className="online-empty">没有匹配谱面，试试更换关键词或放宽筛选。</p> : null}
-      {error ? <div className="online-empty" role="alert">{error}<button onClick={onRetry}>重试</button></div> : loading ? <p className="online-empty" role="status">正在加载谱面…</p> : hasMore ? <button className="online-load-more" onClick={onLoadMore}>加载更多</button> : items.length ? <p className="online-empty">已到达结果末尾</p> : null}
+      {!items.length && !loading && !error ? <p className="online-empty opp-motion-arrive">没有匹配谱面，试试更换关键词或放宽筛选。</p> : null}
+      {error ? <div className="online-empty opp-motion-arrive" role="alert">{error}<button onClick={onRetry}>重试</button></div> : loading ? <p className="online-empty" role="status">正在加载谱面…</p> : hasMore ? <button className="online-load-more" onClick={onLoadMore}>加载更多</button> : items.length ? <p className="online-empty">已到达结果末尾</p> : null}
     </div>
   </section>;
 }

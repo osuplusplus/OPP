@@ -1,6 +1,7 @@
 import { Suspense, useEffect } from "react";
 import { BarChart3, Database, History, Medal, Pin, UserRound } from "lucide-react";
 import { NavLink, Outlet } from "react-router-dom";
+import { SelectionIndicator } from "../../shared/components/SelectionIndicator";
 import { Avatar } from "../../shared/components/Avatar";
 import { Badge, Card, Skeleton } from "../../shared/components/ui";
 import { useMode } from "../../app/ModeContext";
@@ -39,7 +40,7 @@ export function DataCenterPage() {
       </div>
     </Card>
     <nav aria-label="数据中心页面" className="sticky top-[var(--titlebar-height)] z-20 flex overflow-x-auto border-b border-white/[0.1] bg-[var(--surface)]/95 backdrop-blur-md">
-      {sections.map(([id, label, Icon]) => <NavLink className="inline-flex shrink-0 items-center gap-2 border-b-2 border-transparent px-4 py-3 text-xs font-semibold text-slate-500 transition hover:text-white [&.active]:border-[var(--theme-primary)] [&.active]:text-[var(--theme-primary)]" end to={`/data/${id}`} key={id}><Icon className="size-3.5" />{label}</NavLink>)}
+      {sections.map(([id, label, Icon]) => <NavLink className="relative inline-flex shrink-0 items-center gap-2 px-4 py-3 text-xs font-semibold text-slate-500 transition-colors hover:text-white [&.active]:text-[var(--theme-primary)]" end to={`/data/${id}`} key={id}>{({ isActive }) => <><Icon className="size-3.5" />{label}{isActive && <SelectionIndicator group="data-center-section" />}</>}</NavLink>)}
     </nav>
     <main><Suspense fallback={<div className="space-y-4" role="status" aria-label="正在加载数据中心内容"><Skeleton className="h-28" /><Skeleton className="h-56" /></div>}><Outlet /></Suspense></main>
   </div>;

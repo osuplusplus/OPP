@@ -13,7 +13,7 @@ mod standard;
 pub(crate) mod uri;
 
 pub use commands::*;
-pub(crate) use models::{TournamentInfo, TournamentPoolRef};
+pub(crate) use models::{TournamentInfo, TournamentMod, TournamentPoolRef};
 pub use romai::RomaiPoolsClient;
 pub use uri::{acknowledge_tournament_link, get_pending_tournament_link};
 

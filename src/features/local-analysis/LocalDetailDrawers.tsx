@@ -70,8 +70,8 @@ function DrawerFrame({
 }) {
   return (
     <Dialog.Portal>
-      <Dialog.Overlay className="fixed inset-0 z-[80] bg-black/65 backdrop-blur-sm" />
-      <Dialog.Content className={`${beatmap ? "local-beatmap-detail max-h-[85dvh] rounded-xl" : ""} fixed left-1/2 top-1/2 z-[90] w-[min(720px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto p-6 outline-none`}>
+      <Dialog.Overlay data-opp-motion="scrim" className="fixed inset-0 z-[80] bg-black/65 backdrop-blur-sm" />
+      <Dialog.Content data-opp-motion="dialog" className={`${beatmap ? "local-beatmap-detail max-h-[85dvh] rounded-xl" : ""} fixed left-1/2 top-1/2 z-[90] w-[min(720px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto p-6 outline-none`}>
         <Dialog.Title className="pr-14 text-2xl font-semibold text-white">
           {title}
         </Dialog.Title>

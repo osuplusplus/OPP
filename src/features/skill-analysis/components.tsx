@@ -55,14 +55,14 @@ export function AnalysisLoadingPanel() {
   );
 }
 
-// 内联八边形雷达轮廓，animate-pulse 呼吸动效呼应页面主视觉。
+// 内联八边形雷达轮廓用于尚无分析结果的状态。
 function LoadingRadarGlyph() {
   const spokes = Array.from({ length: 8 }, (_, index) => {
     const angle = ((-90 + index * 45) * Math.PI) / 180;
     return { x1: 60, y1: 60, x2: 60 + 46 * Math.cos(angle), y2: 60 + 46 * Math.sin(angle) };
   });
   return (
-    <svg aria-hidden="true" className="size-24 animate-pulse" viewBox="0 0 120 120">
+    <svg aria-hidden="true" className="size-24" viewBox="0 0 120 120">
       {spokes.map((spoke, index) => (
         <line key={index} stroke="rgba(255,255,255,.14)" strokeWidth={1} x1={spoke.x1} x2={spoke.x2} y1={spoke.y1} y2={spoke.y2} />
       ))}
@@ -187,7 +187,7 @@ export function SkillRadarHero({
                 <PolarGrid stroke="rgba(255,255,255,.12)" />
                 <PolarAngleAxis dataKey="dimension" tick={{ fill: "#94a3b8", fontSize: 11 }} />
                 <PolarRadiusAxis axisLine={false} domain={[0, 1000]} tick={false} />
-                <Radar dataKey="value" fill="var(--theme-primary)" fillOpacity={0.22} stroke="var(--theme-primary)" strokeWidth={2} />
+                <Radar isAnimationActive={false} dataKey="value" fill="var(--theme-primary)" fillOpacity={0.22} stroke="var(--theme-primary)" strokeWidth={2} />
               </RadarChart>
             </ResponsiveContainer>
           </div>

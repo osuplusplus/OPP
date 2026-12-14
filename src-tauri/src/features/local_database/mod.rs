@@ -9,4 +9,4 @@ pub(crate) use commands::{
     get_local_database_status, initialize_local_database, locate_local_database,
     retry_local_database,
 };
-pub(crate) use service::LocalDatabaseService;
+pub(crate) use service::{LocalDatabaseService, Runtime as DatabaseSession};

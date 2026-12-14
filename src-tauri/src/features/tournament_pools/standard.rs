@@ -162,6 +162,7 @@ pub(super) fn decode(bytes: &[u8], reference: &TournamentPoolRef) -> CommandResu
             beatmap_id: entry.beatmap_id,
             selection_type: entry.selection_type,
             position: entry.position,
+            mods: None,
             selected_by: entry.selected_by,
             selected_by_name: entry.selected_by_name,
             comment: entry.comment.unwrap_or_default(),

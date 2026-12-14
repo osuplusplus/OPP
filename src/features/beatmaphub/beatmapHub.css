@@ -13,8 +13,10 @@
 .hub-section-heading h3, .hub-comments h3 { font-size: 15px; font-weight: 650; }
 .hub-section-heading p { margin-top: 4px; font-size: 12px; color: var(--text-muted); }
 .hub-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 22px; }
-.hub-pack-card { text-align: left; min-width: 0; overflow: hidden; border: 1px solid var(--line-subtle); border-radius: 12px; background: var(--surface-panel); cursor: pointer; transition: border-color 160ms, transform 160ms, box-shadow 160ms; }
-.hub-pack-card:hover { border-color: var(--theme-primary-soft); transform: translateY(-3px); box-shadow: 0 10px 26px #00000016; }
+.hub-pack-card { text-align: left; min-width: 0; overflow: hidden; border: 1px solid var(--line-subtle); border-radius: 12px; background: var(--surface-panel); cursor: pointer; transition: border-color var(--opp-motion-select), translate var(--opp-motion-select) var(--opp-motion-enter-ease); }
+@media (hover: hover) and (pointer: fine) {
+  .hub-pack-card:hover { border-color: var(--theme-primary-soft); translate: 0 var(--opp-card-hover-rise, -2px); }
+}
 .hub-pack-card:focus-visible, .hub-task:focus-visible, .hub-text-button:focus-visible, .hub-rating button:focus-visible { outline: 2px solid var(--theme-primary); outline-offset: 4px; }
 .hub-cover-placeholder { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 32px; height: 32px; color: var(--theme-primary-light); opacity: .45; }
 .hub-pack-copy { padding: 17px 18px 16px; }
@@ -90,7 +92,7 @@
 .hub-task > span:first-child > span { color: var(--text-muted); }
 .hub-task > span:last-child { flex-shrink: 0; color: var(--theme-primary-light); }
 @media (max-width: 760px) { .hub-search { gap: 6px; padding-left: 12px; } .hub-visibility { grid-template-columns: 1fr; } .hub-detail-content { padding: 18px; } }
-@media (prefers-reduced-motion: reduce) { .hub-pack-card, .hub-skeleton { animation: none; transition: none; } .hub-pack-card:hover { transform: none; } }
+@media (prefers-reduced-motion: reduce) { .hub-pack-card, .hub-skeleton { animation: none; transition: none; } .hub-pack-card:hover { translate: none; } }
 /* —— osu!Collector 补充来源 —— */
 .hub-source-badge { display: inline-flex; align-items: center; margin-right: 8px; padding: 1px 8px; border: 1px solid var(--theme-primary-soft); border-radius: 999px; color: var(--theme-primary-light); font-size: 10px; letter-spacing: 0.04em; }
 .hub-collector-more { display: flex; justify-content: center; margin-top: 18px; }
@@ -163,3 +165,5 @@
 .hub-slot-map small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-top: 2px; color: var(--text-muted); font-size: 10px; }
 .hub-slot-status { flex-shrink: 0; color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion: reduce) { .hub-source-segment { transition: none; } }
+
+:root.reduce-motion .hub-pack-card { --opp-card-hover-rise: 0px; }

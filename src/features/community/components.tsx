@@ -51,12 +51,12 @@ function Masonry({ children }: { children: ReactNode }) {
     mutations.observe(root.current, { childList: true });
     return () => { observer.disconnect(); mutations.disconnect(); };
   }, []);
-  return <div className="community-masonry" ref={root}>{Children.map(children, (child) => <div className="community-masonry-item">{child}</div>)}</div>;
+  return <div className="community-masonry opp-motion-arrive" ref={root}>{Children.map(children, (child) => <div className="community-masonry-item">{child}</div>)}</div>;
 }
 export function Feed({ loading, error, empty, children, retry, more, loadingMore, loadMore }: { loading: boolean; error: unknown; empty: boolean; children: ReactNode; retry: () => void; more: boolean; loadingMore: boolean; loadMore: () => void }) {
   if (loading) return <div className="community-masonry" aria-label="正在加载活动" aria-busy="true">{Array.from({ length: 6 }, (_, index) => <div key={index} className="community-skeleton" />)}</div>;
   if (error) return <CommunityFailure error={error} retry={retry} />;
-  if (empty) return <div className="community-empty"><Users size={34} /><h3>暂时没有符合条件的信息</h3><p>试试其他筛选条件，或稍后刷新。</p></div>;
+  if (empty) return <div className="community-empty opp-motion-arrive"><Users size={34} /><h3>暂时没有符合条件的信息</h3><p>试试其他筛选条件，或稍后刷新。</p></div>;
   return <><Masonry>{children}</Masonry>{more ? <div className="community-load-more"><Button loading={loadingMore} onClick={loadMore}>加载更多</Button></div> : null}</>;
 }
 export function FilterSelect({ label, value, options, onChange, all = "全部" }: { label: string; value?: string; options: Record<string, string>; onChange: (value: string) => void; all?: string }) {

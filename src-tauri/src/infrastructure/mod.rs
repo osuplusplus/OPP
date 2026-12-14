@@ -1,6 +1,8 @@
 //! 外部系统适配层：网络、平台、持久化、日志与便携更新。
 
 pub(crate) mod community_client;
+#[cfg(windows)]
+pub(crate) mod desktop_shortcut;
 pub(crate) mod http;
 // 可重建的本地 SQLite 索引：身份识别、连接配置与事务式结构迁移。
 pub(crate) mod local_database;

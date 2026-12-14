@@ -18,6 +18,7 @@ vi.mock("../../shared/lib/tauri", async (original) => {
     openLazerBeatmap: vi.fn().mockResolvedValue(undefined),
     refreshLocalScores: vi.fn().mockResolvedValue({ players: ["Player"], default_player: "Player", count: 1, errors: [] }),
     queryCollectionBrowser: vi.fn(), getCollectionEntryScores: vi.fn().mockResolvedValue([]),
+    queryCollectionEntries: vi.fn(), moveCollectionEntry: vi.fn(),
     saveCollectionRecord: vi.fn(), getCollectionRecord: vi.fn(), getLocalBeatmapBackground: vi.fn().mockResolvedValue(null),
   } };
 });
@@ -67,6 +68,37 @@ it("keeps the imported OPP card visible and presents both client statuses withou
   expect(cards[1]).toHaveAccessibleDescription(/Stable.*未匹配.*lazer.*已有/);
   await userEvent.click(cards[0]);
   await waitFor(() => expect(desktopApi.queryCollectionBrowser).toHaveBeenCalledWith(expect.objectContaining({ folder_id: "folder" })));
+  client.clear();
+});
+
+it("supports name sorting and moves a selected beatmap to a different page of the custom order", async () => {
+  const user = userEvent.setup();
+  const entries = Array.from({ length: 25 }, (_, index) => ({ ...row.entry, id: `map-${index}`, title: `Map ${index + 1}` }));
+  vi.mocked(desktopApi.queryCollectionEntries).mockImplementation(async (_id, offset, limit, revision) => ({
+    items: entries.slice(offset, offset + limit), offset, limit, revision, total: entries.length,
+  }));
+  vi.mocked(desktopApi.moveCollectionEntry).mockImplementation(async (_id, _entry, from, to) => {
+    const [moved] = entries.splice(from, 1);
+    entries.splice(to, 0, moved);
+  });
+  const client = explorer("/collections?folder=folder&page=2", [{ ...folder, entry_count: entries.length, source: "lazer", read_only: true }]);
+  const sort = screen.getByRole("combobox", { name: "谱面排序" });
+  await user.selectOptions(sort, "title");
+  await waitFor(() => expect(desktopApi.queryCollectionBrowser).toHaveBeenLastCalledWith(expect.objectContaining({ sort: "title", offset: 0 })));
+  const edit = screen.getByRole("button", { name: "调整顺序" });
+  await user.click(edit);
+  const dialog = within(screen.getByRole("dialog", { name: "调整谱面顺序" }));
+  await user.click(await dialog.findByRole("radio", { name: /Map 1 Artist/ }));
+  const position = dialog.getByRole("spinbutton", { name: "目标位置" });
+  await user.clear(position);
+  await user.type(position, "23");
+  await user.click(dialog.getByRole("button", { name: "移到该位置" }));
+  expect(desktopApi.moveCollectionEntry).toHaveBeenCalledWith(folder.id, "map-0", 0, 22);
+  expect(await dialog.findByRole("radio", { name: /第 23 位 Map 1 Artist/ })).toBeChecked();
+  await waitFor(() => expect(dialog.getByRole("button", { name: "完成" })).toBeEnabled());
+  await user.click(dialog.getByRole("button", { name: "完成" }));
+  expect(sort).toHaveValue("order");
+  await waitFor(() => expect(edit).toHaveFocus());
   client.clear();
 });
 
@@ -130,6 +162,26 @@ it("shows tournament context and NM stats without routing record or menu clicks"
   expect(open).not.toHaveBeenCalled();
   client.clear();
 });
+
+it("displays star cup slot labels independently from assigned mods", () => {
+  const client = createClient();
+  const actions = { onOpen: vi.fn(), onRecord: vi.fn(), onDetail: vi.fn(), onNavigate: vi.fn(),
+    onChanged: vi.fn(), onDownload: vi.fn(), onNotice: vi.fn() };
+  render(<QueryClientProvider client={client}>
+    <CollectionBeatmapRow {...actions} search="" row={{ ...row, slot: "LZ2", source_slot: "LZ2",
+      pool_mods: [{ acronym: "FR" }, { acronym: "HD", settings: { only_fade_approach_circles: false } }],
+    }} />
+    <CollectionBeatmapRow {...actions} search="" row={{ ...row, slot: "TB1", source_slot: "TB1", pool_mods: [] }} />
+    <CollectionBeatmapRow {...actions} search="" row={row} />
+  </QueryClientProvider>);
+  expect(screen.getByLabelText("图位 LZ2")).toHaveAttribute("data-group", "LZ");
+  expect(screen.getByText("图位 Mods · FR + HD")).toHaveAttribute("title", 'HD {"only_fade_approach_circles":false}');
+  expect(screen.getByLabelText("图位 TB1")).toHaveAttribute("data-group", "TB");
+  expect(screen.getByText("图位未指定 Mods")).toBeInTheDocument();
+  expect(screen.getAllByText(/图位 Mods|图位未指定 Mods/)).toHaveLength(2);
+  client.clear();
+});
+
 it("shows the server's full-folder overview rather than deriving ranges from five preview rows", async () => {
   const user = userEvent.setup(); const client = createClient();
   vi.mocked(desktopApi.queryCollectionBrowser).mockResolvedValue({ items: [row], total: 2000, offset: 0, limit: 5, matching_folders: [], pool: null, overview: { local_count: 1900, marked_count: 42, noted_count: 16, stars: [2.4, 8.9], bpm: [120, 240], total_length_ms: 3600000, slots: [["NM", 100], ["LZ", 8]] } });

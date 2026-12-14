@@ -8,6 +8,7 @@ mod media;
 // 系统媒体控制集成（Windows SMTC / Linux MPRIS）。
 mod models;
 // 前后端共享的数据契约与序列化结构。
+mod persistence;
 mod queue;
 // 队列导航状态机：顺序、列表循环、单曲循环与洗牌袋随机。
 mod service;

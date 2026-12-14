@@ -7,6 +7,7 @@ import { useBeforeUnload, useLocation, useNavigate } from "react-router-dom";
 import {
   FileInput,
   FolderPlus,
+  CircleHelp,
   RefreshCw,
   Save,
   Share2,
@@ -51,8 +52,8 @@ function ImportPreviewDialog({
   return (
     <Dialog.Root onOpenChange={(open) => !open && onCancel()} open={Boolean(preview)}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-[260] bg-black/70 backdrop-blur-sm" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-[270] flex max-h-[min(760px,calc(100vh-32px))] w-[min(720px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-cyan-300/20 bg-[#101724] shadow-2xl outline-none">
+        <Dialog.Overlay data-opp-motion="scrim" className="fixed inset-0 z-[260] bg-black/70 backdrop-blur-sm" />
+        <Dialog.Content data-opp-motion="dialog" className="fixed left-1/2 top-1/2 z-[270] flex max-h-[min(760px,calc(100vh-32px))] w-[min(720px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-cyan-300/20 bg-[#101724] shadow-2xl outline-none">
           {preview ? (
             <>
               <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] p-6">
@@ -119,6 +120,8 @@ export function CollectionsPage() {
   const collections = useCollectionSummaries();
   const refreshCollections = useRefreshCollections();
   const [manageOpen, setManageOpen] = useState(false);
+  const [lazerHelpOpen, setLazerHelpOpen] = useState(false);
+  const lazerHelpButton = useRef<HTMLButtonElement>(null);
   const [name, setName] = useState("");
   const [shareCode, setShareCode] = useState("");
   const [preview, setPreview] = useState<CollectionSharePreview | null>(null);
@@ -388,9 +391,26 @@ export function CollectionsPage() {
       <Button disabled={busy} onClick={() => void refresh("lazer")} size="sm" variant="secondary"><RefreshCw className="size-3.5" />读取 lazer</Button>
       <Button disabled={busy} onClick={() => setLazerExportOpen(true)} size="sm" variant="secondary"><Share2 className="size-3.5" />导出给 lazer</Button>
       <Button disabled={busy} loading={busy} onClick={() => setStableExportOpen(true)} size="sm" variant="secondary"><Save className="size-3.5" />补齐并写回 Stable</Button>
+      <Button onClick={(event) => { lazerHelpButton.current = event.currentTarget; setLazerHelpOpen(true); }} size="sm" variant="secondary"><CircleHelp className="size-3.5" />如何导入 lazer</Button>
     </>} />
+    <AppDialog
+      open={lazerHelpOpen}
+      onOpenChange={setLazerHelpOpen}
+      onCloseAutoFocus={(event) => { event.preventDefault(); lazerHelpButton.current?.focus(); }}
+      title="如何导入 lazer"
+      description="lazer 将收藏夹存放在游戏管理的 Realm 数据库中。直接修改可能和游戏写入冲突，因此 OPP 只读取 lazer 收藏夹。"
+      footer={<Button onClick={() => setLazerHelpOpen(false)}>知道了</Button>}
+    >
+      <ol className="list-decimal space-y-2 pl-5 text-sm leading-6 text-slate-300">
+        <li>退出 osu!stable，在 OPP 点击「补齐并写回 Stable」，等待写回完成。</li>
+        <li>打开 osu!lazer，在设置顶部运行「首次设置向导」，进入「导入」页面。</li>
+        <li>选择包含 <code>collection.db</code> 的 osu!stable 安装目录，勾选「收藏夹」。如果 lazer 中还没有对应谱面，也勾选「谱面」。</li>
+        <li>点击「从旧版本导入内容」，完成后在 lazer 的「管理收藏夹」中查看结果。</li>
+      </ol>
+      <p className="mt-4 text-sm leading-6 text-slate-400">lazer 会合并同名收藏夹。Stable 中删除的条目需要在 lazer 中手动移除。</p>
+    </AppDialog>
     {notice ? <NotificationCard className="fixed bottom-5 left-1/2 z-[100] -translate-x-1/2" description={notice} onClose={() => setNotice(null)} title="收藏夹提示" tone="info" /> : null}
-    <Dialog.Root open={manageOpen} onOpenChange={setManageOpen}><Dialog.Portal><Dialog.Overlay className="collection-dialog-overlay" /><Dialog.Content className="collection-modal"><Dialog.Title>新建与导入</Dialog.Title><Dialog.Description>创建自己的收藏夹，或导入分享码和谱面压缩包。</Dialog.Description>
+    <Dialog.Root open={manageOpen} onOpenChange={setManageOpen}><Dialog.Portal><Dialog.Overlay data-opp-motion="scrim" className="collection-dialog-overlay" /><Dialog.Content data-opp-motion="dialog" className="collection-modal"><Dialog.Title>新建与导入</Dialog.Title><Dialog.Description>创建自己的收藏夹，或导入分享码和谱面压缩包。</Dialog.Description>
       <form onSubmit={(event) => { event.preventDefault(); void create().catch((error) => setNotice(String(error))); }}><label className="text-sm">收藏夹名称<input className="mt-2" value={name} onChange={(e) => setName(e.target.value)} placeholder="我的练习曲包" maxLength={120} /></label><Button className="mt-3" disabled={busy || !name.trim()} type="submit">创建收藏夹</Button></form>
       <div className="mt-6 border-t border-white/10 pt-5"><h3 className="text-sm">导入分享码</h3><textarea className="mt-3 h-24 w-full rounded-lg bg-black/20 p-3 text-xs" value={shareCode} onChange={(e) => { setShareCode(e.target.value); setPreview(null); }} placeholder="粘贴 OPPC2.… 分享码" /><Button disabled={busy || !shareCode.trim()} onClick={() => void importShare()} className="mt-2" variant="secondary">解析分享码</Button></div>
       <div className="mt-6 border-t border-white/10 pt-5"><Button disabled={busy} onClick={() => void importArchive()} variant="secondary"><FileInput className="size-4" />导入压缩包</Button><p className="mt-2 text-xs text-slate-400">支持 .osz 和含 .osu 的 .zip 文件。</p></div>

@@ -147,14 +147,25 @@ pub struct TournamentBeatmap {
     pub metadata: serde_json::Value,
 }
 
+/// 星域杯图位指定的 lazer Mod 及可选设置。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TournamentMod {
+    pub acronym: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
 /// 图池中的单个图位：谱面 ID 加选图信息，谱面资料在补全阶段回填。
 #[derive(Debug, Clone, Serialize)]
 pub struct TournamentPoolEntry {
     pub beatmap_id: i32,
-    /// 图位类型（NM/HD/DT 等模组缩写），与 `position` 的组合在池内必须唯一。
+    /// 图位组别（NM/HD/LZ 等），与 `position` 的组合在池内必须唯一。
     pub selection_type: String,
     /// 同一类型内的序号，从 1 开始，0 视为非法。
     pub position: u32,
+    /// 星域杯的实际 Mods，空数组表示未指定 Mods。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mods: Option<Vec<TournamentMod>>,
     /// 选图人 ID（rino 接口提供），仅作展示。
     pub selected_by: Option<String>,
     /// 选图人用户名，展示时优先于 `selected_by`。

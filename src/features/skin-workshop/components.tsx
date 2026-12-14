@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
+import { useOppReducedMotion } from "../../shared/lib/motionPreference";
 import {
   AudioLines,
   ChevronDown,
@@ -130,7 +131,7 @@ export function AnimatedAssetVisual({ assets, frameRate, ...props }: {
   onSelect: (asset: SkinAssetVariant) => void;
   onStage: (asset: SkinAssetVariant) => void;
 }) {
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = useOppReducedMotion();
   const [frameIndex, setFrameIndex] = useState(0);
   useEffect(() => {
     if (reduceMotion || assets.length < 2) return;
@@ -165,7 +166,7 @@ export function StagingTray({ items, collapsed, canApply, onApply, onDropItem, o
   onRemove: (id: string) => void;
   onToggle: () => void;
 }) {
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = useOppReducedMotion();
   if (typeof document === "undefined") return null;
   return createPortal(
     <motion.aside

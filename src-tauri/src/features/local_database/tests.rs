@@ -6,6 +6,65 @@ fn path_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+#[test]
+fn status_reads_during_sql_and_reopen_waits_for_both_clients() {
+    use std::sync::{Barrier, mpsc};
+    use std::time::Duration;
+    let app = tempfile::tempdir().unwrap();
+    let service = LocalDatabaseService::new(app.path());
+    let uuid = service
+        .initialize(&path_string(&service.recommended))
+        .unwrap()
+        .database_uuid;
+    let barrier = Barrier::new(2);
+    let (release, wait) = mpsc::channel();
+    let (send, receive) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let (db, sync) = (&service, &barrier);
+        scope.spawn(move || {
+            db.with_database("hold_connection", |_| {
+                sync.wait();
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(())
+            })
+            .unwrap()
+        });
+        barrier.wait();
+        scope.spawn(|| send.send(service.status().unwrap().database_uuid).unwrap());
+        let result = receive.recv_timeout(Duration::from_secs(2));
+        release.send(()).unwrap();
+        assert_eq!(result.unwrap(), uuid);
+    });
+    let session = service.session().unwrap();
+    let first = session.generation;
+    assert!(service.runtime.try_write().is_err());
+    drop(session);
+    assert_eq!(service.retry().unwrap().database_uuid, uuid);
+    assert_ne!(service.session().unwrap().generation, first);
+}
+
+#[test]
+fn retry_never_adopts_a_replaced_configuration() {
+    let app = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let service = LocalDatabaseService::new(app.path());
+    let foreign = LocalDatabaseService::new(other.path());
+    let uuid = service
+        .initialize(&path_string(&service.recommended))
+        .unwrap()
+        .database_uuid;
+    foreign
+        .initialize(&path_string(&foreign.recommended))
+        .unwrap();
+    foreign.shutdown();
+    fs::copy(&foreign.config_path, &service.config_path).unwrap();
+    let status = service.retry().unwrap();
+    assert_eq!(status.phase, DatabasePhase::Error);
+    assert_eq!(status.error.unwrap().code, "DATABASE_UUID_MISMATCH");
+    assert_eq!(status.database_uuid, uuid);
+    assert!(service.with_database("foreign", |_| Ok(())).is_err());
+}
+
 /// 初始化幂等、重启后保持身份，且不触碰应用目录里的既有文件。
 #[test]
 fn initializes_once_restarts_and_keeps_existing_data_untouched() {

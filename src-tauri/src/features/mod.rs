@@ -24,6 +24,8 @@ pub(crate) mod local_database;
 pub(crate) mod local_scores;
 // 内置音乐播放器运行时与窗口控制。
 pub(crate) mod music_player;
+// 公开音乐歌单链接识别及来源适配。
+pub(crate) mod music_playlists;
 // 打开网易云音乐搜索外部歌曲。
 pub(crate) mod netease_music;
 // 网易云歌单拉取与曲目解析。

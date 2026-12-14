@@ -36,6 +36,9 @@ export function BeatmapHubPackDialog({ preview, open, onClose, onCloseAutoFocus,
     void client.invalidateQueries({ queryKey: hubSearchKey });
     void client.invalidateQueries({ queryKey: beatmapHubRecommendationsKey });
   } });
+  // Release the modal during editing while retaining the loaded pack metadata.
+  if (!open) return null;
+
   const busy = operation.isPending;
   const footer = <div className="hub-import-footer">
     {task ? <div role={task.error ? "alert" : "status"} className={task.error ? "hub-error" : "hub-feedback"}><p>{task.message}</p>{task.error ? <p>{task.error}</p> : null}</div> : null}
@@ -45,7 +48,7 @@ export function BeatmapHubPackDialog({ preview, open, onClose, onCloseAutoFocus,
     </div>
   </div>;
   return <>
-    <AppDialog open={open} onOpenChange={(value) => { if (!value && !busy) onClose(); }} onCloseAutoFocus={onCloseAutoFocus} overlayProps={{ className: "hub-overlay" }} title={pack.title} description={`${pack.owner.display_name} · ${pack.is_private ? "仅凭分享码访问" : "公开曲包"} · BPH-${pack.id}`} size="lg" contentClassName="hub-dialog hub-detail" bodyClassName="hub-detail-body" closeLabel="关闭曲包详情" closeDisabled={busy} footer={footer}>
+    <AppDialog open onOpenChange={(value) => { if (!value && !busy) onClose(); }} onCloseAutoFocus={onCloseAutoFocus} overlayProps={{ className: "hub-overlay" }} title={pack.title} description={`${pack.owner.display_name} · ${pack.is_private ? "仅凭分享码访问" : "公开曲包"} · BPH-${pack.id}`} size="lg" contentClassName="hub-dialog hub-detail" bodyClassName="hub-detail-body" closeLabel="关闭曲包详情" closeDisabled={busy} footer={footer}>
       <HubCollage className="hub-detail-cover" ids={pack.beatmapset_ids} />
       <div className="hub-detail-content">
         {pack.description ? <p className="hub-description">{pack.description}</p> : null}

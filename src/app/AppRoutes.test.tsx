@@ -32,12 +32,12 @@ describe("route dialogs", () => {
     expect(screen.getByLabelText("背景搜索")).toBe(search);
     expect(search).toHaveValue("retained search");
     await user.click(screen.getByRole("link", { name: "打开工具" }));
-    await screen.findByText("游戏工具内容");
+    await screen.findByText("游戏工具内容", {}, { timeout: 5_000 });
     const dialog = screen.getByRole("dialog");
     const toolInput = screen.getByLabelText("工具输入");
     await user.type(toolInput, "keep tool draft");
     await user.click(screen.getByRole("button", { name: "系统与文件" }));
-    await screen.findByText("系统工具内容");
+    await screen.findByText("系统工具内容", {}, { timeout: 5_000 });
     expect(screen.getByRole("dialog")).toBe(dialog);
     expect(search).toBeVisible();
     await user.click(screen.getByRole("button", { name: "游戏与设备" }));

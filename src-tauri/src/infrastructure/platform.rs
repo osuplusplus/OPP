@@ -346,14 +346,74 @@ pub fn named_process_running(windows_name: &str, unix_name: &str) -> bool {
     }
 }
 
-/// tosu 停止标志文件。pkexec 启动的 root 看门狗脚本轮询它：OPP 创建该文件
-/// 即视为停止指令（无需再次认证）；位于 `XDG_RUNTIME_DIR`（用户可写、root 可读）。
+/// 提权路径从根到叶都必须由 root 独占写权限。组成员身份不能作为信任依据。
+#[cfg(any(not(windows), test))]
+fn root_controlled(uid: u32, mode: u32) -> bool {
+    uid == 0 && mode & 0o022 == 0
+}
+
+/// 只用于固定的系统路径。逐层检查原始路径，禁止经过软链接或可写祖先。
 #[cfg(not(windows))]
-pub fn tosu_stop_flag() -> PathBuf {
-    env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join("opp-tosu-stop")
+pub fn validate_trusted_program(path: &Path) -> crate::error::CommandResult<()> {
+    use crate::error::CommandError;
+    use std::os::unix::fs::MetadataExt;
+    let invalid = |segment: &Path| {
+        CommandError::new(
+            "TOSU_ELEVATION_ENV_INVALID",
+            format!(
+                "无法安全提权：{} 必须由 root 所有，不允许组或其他用户写入、符号链接或不可执行的程序。请使用系统安装的 tosu，或自行启动后连接。",
+                segment.display()
+            ),
+        )
+    };
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
+        return Err(invalid(path));
+    }
+    for segment in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        let meta = fs::symlink_metadata(segment).map_err(|_| invalid(segment))?;
+        let valid_type = if segment == path {
+            meta.is_file() && meta.mode() & 0o111 != 0
+        } else {
+            meta.is_dir()
+        };
+        if !valid_type || !root_controlled(meta.uid(), meta.mode()) {
+            return Err(invalid(segment));
+        }
+    }
+    Ok(())
+}
+
+/// 固定系统解释器通常是 python3 -> python3.X，只接受同目录中的实际解释器。
+#[cfg(not(windows))]
+pub fn tosu_watchdog_python() -> crate::error::CommandResult<PathBuf> {
+    let missing = || {
+        crate::error::CommandError::new(
+            "TOSU_ELEVATION_UNAVAILABLE",
+            "Linux 托管 tosu 需要系统 Python 3（/usr/bin/python3），也可自行启动 tosu 后连接。",
+        )
+    };
+    let python = Path::new("/usr/bin/python3")
+        .canonicalize()
+        .map_err(|_| missing())?;
+    if python.parent() != Some(Path::new("/usr/bin"))
+        || !python
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| {
+                name == "python3"
+                    || name
+                        .strip_prefix("python3.")
+                        .is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+            })
+    {
+        return Err(missing());
+    }
+    validate_trusted_program(&python)?;
+    Ok(python)
 }
 
 /// 在用户 PATH 中查找命令（仅类 Unix；Windows 返回 `None`）。
@@ -724,5 +784,26 @@ mod tests {
             appdir
         ));
         assert!(!references_appdir("mangohud.so", appdir));
+    }
+
+    #[test]
+    fn elevation_excludes_user_owned_and_shared_writable_components() {
+        assert!(root_controlled(0, 0o755));
+        assert!(!root_controlled(1000, 0o555));
+        assert!(!root_controlled(0, 0o775));
+        assert!(!root_controlled(0, 0o757));
+        assert!(!root_controlled(0, 0o1777));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn elevation_rejects_relative_paths_links_and_writable_ancestors() {
+        assert!(validate_trusted_program(Path::new("tosu")).is_err());
+        assert!(validate_trusted_program(Path::new("/usr/bin/../bin/true")).is_err());
+        assert!(validate_trusted_program(Path::new("/proc/self/exe")).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("tosu");
+        std::os::unix::fs::symlink("/usr/bin/true", &file).unwrap();
+        assert!(validate_trusted_program(&file).is_err());
     }
 }

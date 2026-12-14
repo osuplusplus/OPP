@@ -27,7 +27,9 @@ export const collectionsApi = {
 
   refreshLocalScores: (force = false) => call<LocalScoreStatus>("refresh_local_scores", { force }),
 
-  queryCollectionEntries: (folderId: string, offset: number, limit: number, revision: number) => call<CollectionEntryPage>("query_collection_entries", { folderId, offset, limit, revision }),
+  queryCollectionEntries: (folderId: string, offset: number, limit: number, revision: number, customOrder?: boolean) => call<CollectionEntryPage>("query_collection_entries", { folderId, offset, limit, revision, customOrder }),
+
+  moveCollectionEntry: (folderId: string, entryId: string, from: number, to: number) => call<void>("move_collection_entry", { folderId, entryId, from, to }),
 
   listCollections: () => call<CollectionSnapshot>("list_collections"),
 

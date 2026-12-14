@@ -5,6 +5,7 @@ import { call, isTauri } from "./invoke";
 
 // beatmaphub 域的 Tauri 命令适配（从 lib/tauri.ts 拆分，desktopApi 组合导出不变）。
 export const beatmaphubApi = {
+  submitFeedback: (id: string, message: string) => call<void>("submit_feedback", { id, message }),
   getBeatmapHubAuthStatus: () => call<BeatmapHubAuthStatus>("get_beatmaphub_auth_status"),
 
   bootstrapBeatmapHub: () => call<BeatmapHubAuthStatus>("bootstrap_beatmaphub"),

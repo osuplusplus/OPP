@@ -66,8 +66,8 @@ export function RefreshPreviewDialog({
   return (
     <Dialog.Root onOpenChange={(open) => !open && !busy && onCancel()} open={Boolean(pending)}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-[260] bg-black/70 backdrop-blur-sm" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-[270] flex max-h-[min(680px,calc(100vh-32px))] w-[min(560px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-cyan-300/20 bg-[#101724] shadow-2xl outline-none">
+        <Dialog.Overlay data-opp-motion="scrim" className="fixed inset-0 z-[260] bg-black/70 backdrop-blur-sm" />
+        <Dialog.Content data-opp-motion="dialog" className="fixed left-1/2 top-1/2 z-[270] flex max-h-[min(680px,calc(100vh-32px))] w-[min(560px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-cyan-300/20 bg-[#101724] shadow-2xl outline-none">
           {pending ? (
             <>
               <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] p-6">

@@ -1,3 +1,4 @@
+import { SelectionIndicator } from "../../shared/components/SelectionIndicator";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Clipboard, FileVideo, Film, FolderSearch, Image, Images, MonitorPlay, RefreshCw } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -153,7 +154,7 @@ export function LocalMediaPage() {
         {mediaFilters.map(({ value, label, icon: Icon }) => (
           <button
             aria-pressed={filter === value}
-            className={`inline-flex min-h-10 items-center gap-2 rounded-lg border px-4 text-sm font-medium transition-colors ${
+            className={`opp-action relative inline-flex min-h-10 items-center gap-2 rounded-lg border px-4 text-sm font-medium transition-colors ${
               filter === value
                 ? "selected-mask border-[var(--theme-primary)] text-[var(--theme-primary)]"
                 : "border-transparent text-slate-500 hover:bg-white/[0.04] hover:text-slate-200"
@@ -164,6 +165,7 @@ export function LocalMediaPage() {
           >
             <Icon className="size-4" />
             {label}
+            {filter === value && <SelectionIndicator group="local-media-filter" />}
           </button>
         ))}
       </div>
@@ -180,7 +182,7 @@ export function LocalMediaPage() {
             {scanning ? <div className="grid min-h-32 place-items-center text-sm text-slate-400"><span className="flex items-center gap-2"><RefreshCw className="size-4 animate-spin" />正在扫描本地媒体…</span></div> : filteredItems.length ? filteredItems.map((item) => (
               <button
                 aria-pressed={selected?.path === item.path}
-                className={`w-full rounded-xl border p-3 text-left transition-colors ${
+                className={`opp-action w-full rounded-xl border p-3 text-left transition-colors ${
                   selected?.path === item.path
                     ? "selected-mask border-[var(--theme-primary)]"
                     : "border-white/[0.06] bg-white/[0.02] hover:border-white/[0.14] hover:bg-white/[0.04]"
@@ -220,14 +222,14 @@ export function LocalMediaPage() {
                 {payload && "mime_type" in payload ? <Button onClick={() => void copyImage()} size="sm"><Image className="size-4" />复制图片</Button> : null}
               </div>
             </div>
-            {notice ? <p className="mt-4 rounded-lg border border-cyan-300/15 bg-cyan-300/[0.06] px-3 py-2 text-sm text-cyan-100">{notice}</p> : null}
+            {notice ? <p key={notice} role="status" className="opp-motion-arrive mt-4 rounded-lg border border-cyan-300/15 bg-cyan-300/[0.06] px-3 py-2 text-sm text-cyan-100">{notice}</p> : null}
             <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto py-6">
               {loading
                 ? <div className="text-sm text-slate-500">正在读取…</div>
                 : payload && "mime_type" in payload
-                  ? <img className="block h-auto max-h-full max-w-full shrink-0 rounded-xl border border-white/[0.06] object-contain" src={`data:${payload.mime_type};base64,${payload.bytes_base64}`} alt={payload.file_name} />
+                  ? <img key={selected.path} className="opp-motion-arrive block h-auto max-h-full max-w-full shrink-0 rounded-xl border border-white/[0.06] object-contain" src={`data:${payload.mime_type};base64,${payload.bytes_base64}`} alt={payload.file_name} />
                   : payload
-                    ? <div className="w-full max-w-2xl rounded-2xl border border-pink-300/15 bg-pink-300/[0.05] p-8"><FileVideo className="size-8 text-pink-200" /><h3 className="mt-4 text-lg font-semibold text-white">回放文件已读取</h3><p className="mt-2 text-sm text-slate-400">{payload.note}</p><p className="mt-4 font-mono text-sm text-slate-500">原始数据大小：{formatBytes(Math.ceil(payload.bytes_base64.length * 0.75))}</p></div>
+                    ? <div key={selected.path} className="opp-motion-arrive w-full max-w-2xl rounded-2xl border border-pink-300/15 bg-pink-300/[0.05] p-8"><FileVideo className="size-8 text-pink-200" /><h3 className="mt-4 text-lg font-semibold text-white">回放文件已读取</h3><p className="mt-2 text-sm text-slate-400">{payload.note}</p><p className="mt-4 font-mono text-sm text-slate-500">原始数据大小：{formatBytes(Math.ceil(payload.bytes_base64.length * 0.75))}</p></div>
                     : <div className="text-sm text-slate-500">选择对象以开始预览</div>}
             </div>
           </> : <div className="grid flex-1 place-items-center"><EmptyState title="选择一个对象" description="从左侧列表选择截图或回放，预览将在这里显示。" /></div>}

@@ -35,6 +35,7 @@ export interface LocalDatabaseStatus {
 }
 
 export interface AppSettings {
+  hidden_sidebar_features?: string[];
   show_local_beatmap_presence?: boolean;
   local_beatmap_presence_scope?: "all" | OsuClient;
   onboarding_version: number;

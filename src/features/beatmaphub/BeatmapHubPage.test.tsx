@@ -210,6 +210,36 @@ describe("BeatmapHubPage", () => {
     await userEvent.click(screen.getByRole("button", { name: "确认替换并更新" }));
     await screen.findByRole("heading", { name: "曲包已更新" });
     expect(api.updateBeatmapHubPack).toHaveBeenCalledWith("7K3N9A", "folder", "Tech Pack", "Practice", false);
+    await userEvent.click(screen.getByRole("button", { name: "查看曲包" }));
+    expect(await screen.findByRole("dialog", { name: "Tech Pack" })).toBeInTheDocument();
+  });
+  it.each(["close", "discard"])("restores page interaction after leaving the pack editor (%s)", async (action) => {
+    connect();
+    const user = userEvent.setup();
+    renderPage();
+    await openPack();
+    await user.click(screen.getByRole("button", { name: "编辑曲包" }));
+    const editor = screen.getByRole("dialog", { name: "更新曲包" });
+    expect(screen.getAllByRole("dialog", { hidden: true })).toHaveLength(1);
+
+    if (action === "discard") {
+      await user.type(within(editor).getByRole("textbox", { name: "曲包标题" }), " revised");
+      await user.click(within(editor).getByRole("button", { name: "取消" }));
+      await user.click(screen.getByRole("button", { name: "放弃编辑" }));
+    } else {
+      await user.click(within(editor).getByRole("button", { name: "关闭" }));
+    }
+    const detail = await screen.findByRole("dialog", { name: "Tech Pack" });
+    expect(within(detail).getByRole("button", { name: "仅导入收藏夹" })).toBeEnabled();
+    expect(api.getOnlineBeatmapset).toHaveBeenCalledTimes(1);
+    await user.click(within(detail).getByRole("button", { name: "关闭曲包详情" }));
+    expect(screen.queryAllByRole("dialog", { hidden: true })).toHaveLength(0);
+    const card = screen.getByRole("button", { name: "查看曲包 Tech Pack" });
+    await waitFor(() => expect(card).toHaveFocus());
+    expect(document.body.style.pointerEvents).not.toBe("none");
+
+    await user.type(screen.getByRole("textbox", { name: "搜索曲包或输入分享码" }), "tech{Enter}");
+    expect(api.searchBeatmapHubPacks).toHaveBeenCalledWith("tech");
   });
   it("retains comment drafts across identity prompts and isolates them by pack", async () => {
     const other = { ...pack, id: "ABCD23", title: "Second Pack" };

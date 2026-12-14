@@ -1,8 +1,12 @@
 import type { AppSettings } from "../../types/osu";
-import { call } from "./invoke";
+import { listen } from "@tauri-apps/api/event";
+import { call, isTauri } from "./invoke";
 
 // settings 域的 Tauri 命令适配（从 lib/tauri.ts 拆分，desktopApi 组合导出不变）。
 export const settingsApi = {
+  onMotionPreferenceChanged: (onChange: (reduced: boolean) => void) =>
+    isTauri() ? listen<boolean>("motion-preference-changed", ({ payload }) => onChange(payload)) : Promise.resolve(() => {}),
+
   getSettings: () => call<AppSettings>("get_settings"),
 
   updateSettings: (settings: AppSettings) =>

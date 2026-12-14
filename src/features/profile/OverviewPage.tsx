@@ -111,7 +111,7 @@ function ChartTooltip({
 function OverviewSkeleton() {
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-4 gap-4">
+      <div className="opp-motion-stagger grid grid-cols-4 gap-4">
         {Array.from({ length: 4 }, (_, index) => (
           <Skeleton className="h-32" key={index} />
         ))}
@@ -315,6 +315,7 @@ export function OverviewPage() {
                   />
                   <Tooltip content={<ChartTooltip />} cursor={{ stroke: "#ffffff22" }} />
                   <Line
+                    isAnimationActive={false}
                     activeDot={{ fill: "#5ce1e6", r: 4, strokeWidth: 0 }}
                     dataKey="rank"
                     dot={false}
@@ -390,6 +391,7 @@ export function OverviewPage() {
                   />
                   <Tooltip content={<ChartTooltip suffix=" 次" />} />
                   <Area
+                    isAnimationActive={false}
                     dataKey="count"
                     fill="url(#activityFill)"
                     stroke="#5ce1e6"

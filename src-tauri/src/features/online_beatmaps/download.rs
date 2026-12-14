@@ -9,11 +9,20 @@ use std::{
 use super::models::BeatmapDownloadItem;
 use super::tools::sanitize_filename;
 
+use crate::tools::archive_guard::read_limited;
 use crate::{
     error::{CommandError, CommandResult},
     state::AppState,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
+
+// 校验读入的防护上限：与曲包安装（collections::downloads）保持一致。
+const MAX_VALIDATE_ARCHIVE_ENTRIES: usize = 10_000;
+const MAX_OSU_FILE_BYTES: u64 = 16 * 1024 * 1024;
+// 单包校验期间实际读取的 .osu 总量预算：条目数 × 单文件上限的组合
+// 最坏可达 10_000 × 16 MiB 的解压工作量，按实际字节统一封顶
+// （一个谱面集的全部难度通常只有几百 KB 到几 MB）。
+const MAX_VALIDATE_TOTAL_OSU_BYTES: u64 = 64 * 1024 * 1024;
 
 /// 生成目标文件名：镜像建议的名字必须以 `.osz` 结尾才会采用，且会被补上
 /// `BeatmapSetID` 前缀，保证 `find_existing_beatmapset` 能在目录中识别既有文件。
@@ -44,17 +53,35 @@ pub fn download_file_name(item: &BeatmapDownloadItem, suggested: Option<&str>) -
 /// 2014 前的老谱面 `.osu` 元数据没有任何 ID 字段，此时退化为标题比对
 /// （ASCII/Unicode 任一命中即可），仍然拦截镜像返回完全不同曲目的错包。
 pub fn validate_osz<R: Read + Seek>(reader: R, item: &BeatmapDownloadItem) -> CommandResult<()> {
+    validate_osz_within(reader, item, MAX_VALIDATE_TOTAL_OSU_BYTES)
+}
+
+/// [`validate_osz`] 的预算注入版本，测试用小预算验证实际字节累计。
+fn validate_osz_within<R: Read + Seek>(
+    reader: R,
+    item: &BeatmapDownloadItem,
+    max_total_osu_bytes: u64,
+) -> CommandResult<()> {
     let mut archive = zip::ZipArchive::new(reader).map_err(|_| {
         CommandError::new(
             "INVALID_BEATMAP_ARCHIVE",
             "下载源返回的不是有效的 .osz 压缩包",
         )
     })?;
+    if archive.len() > MAX_VALIDATE_ARCHIVE_ENTRIES {
+        return Err(CommandError::new(
+            "INVALID_BEATMAP_ARCHIVE",
+            "压缩包条目数量超出限制",
+        ));
+    }
     let expected: HashSet<u64> = item.expected_beatmap_ids.iter().copied().collect();
     let mut found = HashSet::new();
     // 无 ID 老格式 `.osu` 的标题收集（ASCII 与 Unicode 各一），供兜底比对。
     let mut legacy_titles: Vec<[String; 2]> = Vec::new();
     let mut saw_submitted_set_id = false;
+    // 累计预算按实际读取字节记账：声明的 `size` 可以造假，只有读到的
+    // 字节才是真实工作量。
+    let mut total_osu_bytes = 0u64;
     for index in 0..archive.len() {
         let mut file = archive
             .by_index(index)
@@ -63,16 +90,29 @@ pub fn validate_osz<R: Read + Seek>(reader: R, item: &BeatmapDownloadItem) -> Co
             continue;
         }
         // 单个 `.osu` 超过 16 MiB 视为异常载荷，直接拒绝。
-        if file.size() > 16 * 1024 * 1024 {
+        if file.size() > MAX_OSU_FILE_BYTES {
             return Err(CommandError::new(
                 "INVALID_BEATMAP_ARCHIVE",
                 ".osu 文件过大",
             ));
         }
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).map_err(|_| {
+        // 声明的 size 可能小于实际数据流：按限额实际读取并复核。
+        let bytes = read_limited(&mut file, MAX_OSU_FILE_BYTES).map_err(|_| {
             CommandError::new("INVALID_BEATMAP_ARCHIVE", "无法读取压缩包中的 .osu 文件")
         })?;
+        if bytes.len() as u64 > MAX_OSU_FILE_BYTES {
+            return Err(CommandError::new(
+                "INVALID_BEATMAP_ARCHIVE",
+                ".osu 文件过大",
+            ));
+        }
+        total_osu_bytes = total_osu_bytes.saturating_add(bytes.len() as u64);
+        if total_osu_bytes > max_total_osu_bytes {
+            return Err(CommandError::new(
+                "INVALID_BEATMAP_ARCHIVE",
+                ".osu 文件总量超出校验预算",
+            ));
+        }
         // 只需要 [Metadata] 段里的字段，不解析 `.osu` 其余内容。
         let text = String::from_utf8_lossy(&bytes);
         let mut in_metadata = false;
@@ -437,6 +477,23 @@ mod regression_tests {
         )
         .unwrap();
         assert!(validate_osz(writer.finish().unwrap(), &item).is_err());
+    }
+
+    #[test]
+    fn validation_stops_at_actual_cumulative_osu_budget() {
+        let entries: Vec<_> = [1i64, 2, 3].into_iter().map(|id| (id, 2007718)).collect();
+        let item = BeatmapDownloadItem {
+            beatmapset_id: 2007718,
+            artist: "A".into(),
+            title: "T".into(),
+            expected_beatmap_ids: vec![1, 2, 3],
+            allow_extra_difficulties: true,
+        };
+        // 预算足够：正常通过校验。
+        validate_osz_within(archive(&entries), &item, 64 * 1024).unwrap();
+        // 预算收紧到 1 字节：第一个 .osu 的实际读取就超出累计预算。
+        let error = validate_osz_within(archive(&entries), &item, 1).unwrap_err();
+        assert_eq!(error.code, "INVALID_BEATMAP_ARCHIVE");
     }
 
     #[test]

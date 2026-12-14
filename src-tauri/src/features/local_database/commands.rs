@@ -1,7 +1,7 @@
 //! 本地数据库 Tauri 命令：均经 `blocking_io` 线程池执行，避免阻塞异步运行时。
 use tauri::{AppHandle, Manager};
 
-use super::models::LocalDatabaseStatus;
+use super::models::{DatabasePhase, LocalDatabaseStatus};
 use crate::{
     error::CommandResult,
     infrastructure::{
@@ -17,6 +17,9 @@ fn sync_indexes(
     app: &AppHandle,
     status: LocalDatabaseStatus,
 ) -> CommandResult<LocalDatabaseStatus> {
+    if status.phase != DatabasePhase::Ready {
+        return Ok(status);
+    }
     let span = global().map(|logger| logger.operation("local_database", "migrate_cached_indexes"));
     // Index migration failures remain visible in storage status without undoing valid configuration.
     let _ = finish_span(
@@ -25,7 +28,7 @@ fn sync_indexes(
             .local_analysis
             .migrate_cached_indexes(),
     );
-    Ok(status)
+    app.state::<AppState>().local_database.status()
 }
 
 /// 查询数据库当前状态（首次调用触发加载）。

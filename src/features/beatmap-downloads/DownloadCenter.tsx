@@ -2,8 +2,8 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Check, Clock3, Download, FolderOpen, ListChecks, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { RemoveScroll } from "react-remove-scroll";
 import { PaginatedList } from "../../shared/components/PaginatedList";
+import { TitleBarPanel, titleBarPanelTriggerClass } from "../../shared/components/TitleBarPanel";
 import { Button } from "../../shared/components/ui";
 import { errorMessage, formatBytes } from "../../shared/lib/format";
 import { desktopApi } from "../../shared/lib/tauri";
@@ -81,21 +81,12 @@ export function DownloadCenter() {
     setViewed(new Set(jobs.filter(isDownloadDone).map((job) => job.id)));
   }}>
     <Dialog.Trigger asChild>
-      <button aria-label="下载中心" className="mr-2 flex h-full min-w-11 items-center justify-center gap-2 px-2 text-xs tabular-nums text-[var(--text-muted)] hover:bg-[var(--surface-interactive-hover)] hover:text-[var(--text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--theme-primary)]" data-page-guide-online-download="true" type="button">
+      <button aria-label="下载中心" className={`mr-2 ${titleBarPanelTriggerClass}`} data-page-guide-online-download="true" type="button">
         <Download size={17} className={current ? "text-[var(--theme-primary)]" : ""} />
         {current ? <span title={current.title}>{current.progress.total ? `${current.progress.processed}/${current.progress.total}` : phaseLabels[current.phase]}{rate ? ` · ${rate}` : ""}</span> : unread ? <span title="未查看的下载结果" className="text-[var(--theme-primary)]">{unread}</span> : selection.length ? <span>{selection.length}</span> : null}
       </button>
     </Dialog.Trigger>
-    <Dialog.Portal>
-      <div aria-hidden="true" data-state={open ? "open" : "closed"} data-opp-motion="scrim" className="pointer-events-auto fixed inset-0 z-[250] bg-black/25" />
-      <RemoveScroll
-        allowPinchZoom
-        as={Dialog.Content}
-        removeScrollBar={false}
-        data-dialog-layout="popover"
-        data-opp-motion="anchored"
-        className="download-center fixed right-3 top-[calc(var(--titlebar-height)+8px)] z-[255] flex max-h-[calc(100dvh-var(--titlebar-height)-20px)] w-[min(485px,calc(100vw-24px))] flex-col overflow-hidden rounded-2xl border text-[var(--text)] outline-none"
-      >
+    <TitleBarPanel open={open} className="download-center">
         <header className="flex items-center gap-3 border-b border-[var(--line-subtle)] px-4 py-3">
           <span className="download-center-icon" aria-hidden="true"><Download size={19} /></span>
           <div className="min-w-0 flex-1">
@@ -133,8 +124,7 @@ export function DownloadCenter() {
             {history.map(renderJob)}
           </section>}
         </div>
-      </RemoveScroll>
-    </Dialog.Portal>
+    </TitleBarPanel>
   </Dialog.Root>;
 }
 
@@ -166,7 +156,7 @@ function DownloadJobCard({ job, retried, onRetry }: { job: BeatmapDownloadJob; r
   const Icon = job.phase === "failed" ? AlertCircle : job.phase === "completed" ? Check : job.phase === "queued" ? Clock3 : job.phase === "cancelled" ? X : Download;
   return <article className="download-task-card space-y-2.5 p-3 text-sm" data-phase={job.phase}>
     <div className="flex items-center gap-2.5">
-      <span className="download-task-icon" aria-hidden="true"><Icon size={16} /></span>
+      <span key={job.phase} className={`download-task-icon${job.phase === "completed" ? " opp-motion-confirm" : ""}`} aria-hidden="true"><Icon size={16} /></span>
       <h4 className="min-w-0 flex-1 truncate font-medium" title={job.title}>{job.title}</h4>
       <span className="download-task-status shrink-0 text-[11px]">{job.cancelling ? "取消中" : phaseLabels[job.phase]}</span>
     </div>
@@ -205,6 +195,6 @@ function DownloadJobCard({ job, retried, onRetry }: { job: BeatmapDownloadJob; r
         <Button disabled={action !== null} onClick={() => void openWith("lazer")} size="sm" variant="ghost">导入 lazer</Button>
       </>}
     </div>
-    {feedback && <p className={`text-xs ${feedback.error ? "text-rose-300" : "text-[var(--text-muted)]"}`} role={feedback.error ? "alert" : "status"}>{feedback.message}</p>}
+    {feedback && <p key={feedback.message} className={`opp-motion-arrive text-xs ${feedback.error ? "text-rose-300" : "text-[var(--text-muted)]"}`} role={feedback.error ? "alert" : "status"}>{feedback.message}</p>}
   </article>;
 }

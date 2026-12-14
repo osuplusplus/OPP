@@ -59,7 +59,7 @@ export function SkillAnalysisPage() {
         title={`${result.player.username} 的技能分析`}
       />
       {result.stale || query.refreshError ? (
-        <Card className="border-amber-300/20 bg-amber-300/[.05] px-4 py-2.5">
+        <Card className="opp-motion-arrive border-amber-300/20 bg-amber-300/[.05] px-4 py-2.5">
           <p className="text-xs text-amber-100/90">
             {query.refreshError ? "增量刷新失败，当前显示上一次分析结果。" : "网络不可用，当前显示缓存的分析结果。"}
           </p>

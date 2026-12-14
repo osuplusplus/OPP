@@ -3,7 +3,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
+    sync::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard},
 };
 
 use crate::{
@@ -22,27 +22,63 @@ use super::{
 
 /// 惰性加载的运行时状态；`loaded` 保证首次访问后才读磁盘，启动线程不做任何数据库 IO。
 #[derive(Default)]
-struct Runtime {
+pub(crate) struct Runtime {
+    pub(crate) generation: u64,
     loaded: bool,
     /// 引导配置文件损坏（而非缺失），此状态下禁止覆盖式初始化。
     config_error: bool,
     config: Option<DatabaseConfig>,
-    database: Option<LibraryDatabase>,
+    database: Option<OpenDatabase>,
     error: Option<CommandError>,
+}
+
+struct OpenDatabase {
+    version: u32,
+    connection: Mutex<LibraryDatabase>,
+}
+
+impl From<LibraryDatabase> for OpenDatabase {
+    fn from(database: LibraryDatabase) -> Self {
+        Self {
+            version: database.version,
+            connection: Mutex::new(database),
+        }
+    }
+}
+
+fn state_error() -> CommandError {
+    CommandError::new("DATABASE_STATE_ERROR", "数据库运行状态异常，请重启 OPP")
+}
+
+impl Runtime {
+    pub(crate) fn with_database<T>(
+        &self,
+        operation: &str,
+        work: impl FnOnce(&mut LibraryDatabase) -> CommandResult<T>,
+    ) -> CommandResult<Option<T>> {
+        let Some(database) = self.database.as_ref() else {
+            return match &self.error {
+                Some(error) => Err(error.clone()),
+                None => Ok(None),
+            };
+        };
+        let span = global().map(|logger| logger.operation("local_database", operation));
+        let mut conn = database.connection.lock().map_err(|_| state_error())?;
+        finish_span(span, work(&mut conn)).map(Some)
+    }
 }
 
 /// 本地数据库状态机；所有方法先取 `runtime` 锁并确保已加载，再按状态分派。
 pub(crate) struct LocalDatabaseService {
     config_path: PathBuf,
     recommended: PathBuf,
-    runtime: Mutex<Runtime>,
+    runtime: RwLock<Runtime>,
 }
 
 impl LocalDatabaseService {
     /// 返回已配置的库目录，供其他 feature 定位数据文件；未配置时为 `None`。
     pub(crate) fn configured_directory(&self) -> CommandResult<Option<PathBuf>> {
-        let mut runtime = self.lock()?;
-        self.ensure_loaded(&mut runtime);
+        let runtime = self.session()?;
         Ok(runtime
             .config
             .as_ref()
@@ -56,16 +92,22 @@ impl LocalDatabaseService {
         operation: &str,
         work: impl FnOnce(&mut LibraryDatabase) -> CommandResult<T>,
     ) -> CommandResult<Option<T>> {
-        let mut runtime = self.lock()?;
-        self.ensure_loaded(&mut runtime);
-        let Some(database) = runtime.database.as_mut() else {
-            return match &runtime.error {
-                Some(error) => Err(error.clone()),
-                None => Ok(None),
-            };
-        };
-        let span = global().map(|logger| logger.operation("local_database", operation));
-        finish_span(span, work(database)).map(Some)
+        self.session()?.with_database(operation, work)
+    }
+
+    /// 共享会话固定本次打开的库（包括未配置态），不占 SQLite 连接互斥锁。
+    /// 整批恢复及发布共用一个会话。持有时不可递归读锁，避免与等待中的写者死锁。
+    pub(crate) fn session(&self) -> CommandResult<RwLockReadGuard<'_, Runtime>> {
+        let runtime = self.runtime.read().map_err(|_| state_error())?;
+        if runtime.loaded {
+            return Ok(runtime);
+        }
+        drop(runtime);
+        {
+            let mut runtime = self.lock()?;
+            self.ensure_loaded(&mut runtime);
+        }
+        self.runtime.read().map_err(|_| state_error())
     }
     // No database IO on the Tauri setup thread; the startup query opens it on the IO pool.
     /// 配置文件固定为 `<应用数据目录>/local-database.json`，推荐目录为 `<应用数据目录>/datasets`。
@@ -73,14 +115,13 @@ impl LocalDatabaseService {
         Self {
             config_path: app_data_dir.join("local-database.json"),
             recommended: app_data_dir.join("datasets"),
-            runtime: Mutex::new(Runtime::default()),
+            runtime: RwLock::new(Runtime::default()),
         }
     }
 
     /// 返回数据库状态快照（首次调用会触发一次加载）。
     pub(crate) fn status(&self) -> CommandResult<LocalDatabaseStatus> {
-        let mut runtime = self.lock()?;
-        self.ensure_loaded(&mut runtime);
+        let runtime = self.session()?;
         Ok(self.snapshot(&runtime))
     }
 
@@ -115,7 +156,8 @@ impl LocalDatabaseService {
             // A failed config write leaves the valid library available for explicit retry.
             config.save(&self.config_path)?;
             runtime.config = Some(config);
-            runtime.database = Some(database);
+            runtime.generation += 1;
+            runtime.database = Some(database.into());
             Ok(())
         })();
         self.complete(&mut runtime, result)
@@ -155,13 +197,14 @@ impl LocalDatabaseService {
             };
             config.save(&self.config_path)?;
             runtime.config = Some(config);
-            runtime.database = Some(database);
+            runtime.generation += 1;
+            runtime.database = Some(database.into());
             Ok(())
         })();
         self.complete(&mut runtime, result)
     }
 
-    /// 应用退出时关闭数据库连接（尽力而为，拿不到锁则跳过）。
+    /// 等待共享会话发布完毕，再关闭数据库连接。
     pub(crate) fn shutdown(&self) {
         if let Ok(mut runtime) = self.lock() {
             self.close(&mut runtime);
@@ -169,9 +212,14 @@ impl LocalDatabaseService {
     }
 
     fn close(&self, runtime: &mut Runtime) {
+        runtime.generation += 1;
+        runtime.loaded = true;
         if let Some(database) = runtime.database.take() {
             let span = global().map(|logger| logger.operation("local_database", "close_library"));
             let result = database
+                .connection
+                .into_inner()
+                .unwrap_or_else(|e| e.into_inner())
                 .connection
                 .close()
                 .map_err(|(_, error)| local_database::sql_error(error));
@@ -186,25 +234,34 @@ impl LocalDatabaseService {
             return;
         }
         runtime.loaded = true;
-        runtime.config = None;
         runtime.error = None;
         runtime.config_error = false;
         let result = (|| {
-            runtime.config = match DatabaseConfig::load(&self.config_path) {
+            let next = match DatabaseConfig::load(&self.config_path) {
                 Ok(config) => config,
                 Err(error) => {
                     runtime.config_error = true;
                     return Err(error);
                 }
             };
+            // 首次读取后固定库身份。重试必须在打开或迁移外部数据库之前拒绝换库。
+            if let Some(previous) = &runtime.config
+                && next
+                    .as_ref()
+                    .is_none_or(|c| c.database_uuid != previous.database_uuid)
+            {
+                return Err(CommandError::new(
+                    "DATABASE_UUID_MISMATCH",
+                    "数据库身份已变化，请重新定位原数据库",
+                ));
+            }
+            runtime.config = next;
             if let Some(config) = &runtime.config {
                 let directory =
                     self.resolve_directory(&config.directory.to_string_lossy(), false)?;
-                runtime.database = Some(local_database::open(
-                    &directory,
-                    false,
-                    Some(&config.database_uuid),
-                )?);
+                runtime.database = Some(
+                    local_database::open(&directory, false, Some(&config.database_uuid))?.into(),
+                );
             }
             Ok(())
         })();
@@ -298,11 +355,8 @@ impl LocalDatabaseService {
         }
     }
 
-    /// 获取运行时锁；Mutex 中毒（持锁线程 panic）视为不可恢复，提示重启应用。
-    fn lock(&self) -> CommandResult<MutexGuard<'_, Runtime>> {
-        self.runtime.lock().map_err(|_| {
-            CommandError::new("DATABASE_STATE_ERROR", "数据库运行状态异常，请重启 OPP")
-        })
+    fn lock(&self) -> CommandResult<RwLockWriteGuard<'_, Runtime>> {
+        self.runtime.write().map_err(|_| state_error())
     }
 }
 

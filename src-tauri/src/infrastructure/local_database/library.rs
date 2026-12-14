@@ -84,12 +84,41 @@ pub(crate) fn load(connection: &Connection, client: &str) -> CommandResult<Optio
     Ok(Some(snapshot))
 }
 
+pub(crate) fn revision(connection: &Connection, client: &str) -> CommandResult<Option<String>> {
+    connection
+        .query_row(
+            "SELECT revision FROM library_snapshots WHERE client=?1",
+            [client],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql_error)
+}
+
+pub(crate) fn changed() -> CommandError {
+    CommandError::new("LOCAL_INDEX_CHANGED", "索引在恢复期间已更新，请重新加载")
+}
+
+#[cfg(test)]
+pub(crate) fn save(connection: &mut Connection, snapshot: &Snapshot) -> CommandResult<()> {
+    save_checked(connection, snapshot, None)
+}
+
 /// 在单个立即事务内整体落库一个快照：内容哈希未变的条目跳过写入，
 /// 消失的条目删除，谱面物理信息随条目同步增删；中途失败整体回滚。
-pub(crate) fn save(connection: &mut Connection, snapshot: &Snapshot) -> CommandResult<()> {
+pub(crate) fn save_checked(
+    connection: &mut Connection,
+    snapshot: &Snapshot,
+    expected: Option<Option<&str>>,
+) -> CommandResult<()> {
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(sql_error)?;
+    if let Some(expected) = expected
+        && revision(&tx, &snapshot.client)?.as_deref() != expected
+    {
+        return Err(changed());
+    }
     tx.execute("INSERT INTO library_sources(client, root_path, last_successful_scan_at, completeness) VALUES (?1,?2,?3,?4)
         ON CONFLICT(client,root_path) DO UPDATE SET last_successful_scan_at=excluded.last_successful_scan_at, completeness=excluded.completeness",
         params![snapshot.client, snapshot.root, snapshot.revision, snapshot.completeness]).map_err(sql_error)?;

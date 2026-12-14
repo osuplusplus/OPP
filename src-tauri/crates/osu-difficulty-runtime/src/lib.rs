@@ -8,6 +8,7 @@ mod mania_dataset;
 mod mania_index;
 mod mania_normalizer;
 mod mania_types;
+pub mod recommendation;
 mod types;
 
 pub use analyzer::Analyzer;
@@ -34,3 +35,14 @@ pub const MANIA_NORMALIZATION_VERSION: u32 = 1;
 pub const MANIA_ANALYZER_ALGORITHM_ID: &str = "mania-roxy-interlude-similarity-v1";
 pub const MANIA_ANALYZER_SNAPSHOT: &str = "1:mania-roxy-interlude-similarity-v1";
 pub const MANIA_PROVENANCE_COMMIT: &str = "1fa21fa6a5144992df58efe7ce9d96019981fad3";
+
+/// Public consumers must receive a lossless JSON number for an official map.
+/// Standard data may contain synthetic IDs with placeholder online URLs.
+pub fn is_public_beatmap(id: u64, online_url: &str) -> bool {
+    (1..=9_007_199_254_740_991).contains(&id)
+        && online_url
+            .strip_prefix("https://osu.ppy.sh/b/")
+            .or_else(|| online_url.strip_prefix("https://osu.ppy.sh/beatmaps/"))
+            .and_then(|value| value.parse::<u64>().ok())
+            == Some(id)
+}

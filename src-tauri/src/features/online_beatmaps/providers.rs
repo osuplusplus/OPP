@@ -2,7 +2,7 @@
 //! 统一超时、限速与取消处理，并提供健康状态探测。
 
 use std::{
-    io::{Cursor, Read},
+    io::Cursor,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
@@ -13,6 +13,14 @@ use serde_json::Value;
 use crate::error::{CommandError, CommandResult};
 use crate::infrastructure::http::{HttpClientSpec, http_client};
 use crate::infrastructure::logging::{finish_span, global};
+use crate::tools::archive_guard::read_limited;
+
+// 镜像响应体统一上限：Content-Length 与实际累计字节双重校验。
+const MAX_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
+// 单难度 .osu 元数据文件的读取上限，与下载校验（download.rs）一致。
+const MAX_OSU_FILE_BYTES: u64 = 16 * 1024 * 1024;
+// 元数据压缩包（如 Nerinyan 整包 .osz）条目数上限。
+const MAX_METADATA_ARCHIVE_ENTRIES: usize = 10_000;
 
 // 支持的镜像基址与官方 `.osu` 元数据端点；各源路径差异在 `osz_with_progress` 中逐源映射。
 pub const NERINYAN_BASE_URL: &str = "https://api.nerinyan.moe";
@@ -240,6 +248,12 @@ impl ProviderRegistry {
         let archive = self.nerinyan_osz(set_id).await?;
         let mut zip = zip::ZipArchive::new(Cursor::new(archive.bytes))
             .map_err(|error| CommandError::new("INVALID_ARCHIVE", error.to_string()))?;
+        if zip.len() > MAX_METADATA_ARCHIVE_ENTRIES {
+            return Err(CommandError::new(
+                "INVALID_ARCHIVE",
+                "压缩包条目数量超出限制",
+            ));
+        }
         // 元数据缺少文件名时，退回压缩包内第一个 `.osu` 文件。
         let index = file_name
             .as_deref()
@@ -260,9 +274,15 @@ impl ProviderRegistry {
         let mut file = zip
             .by_index(index)
             .map_err(|error| CommandError::new("INVALID_ARCHIVE", error.to_string()))?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)
+        // 声明的 size 可能小于实际数据流：按 16 MiB 限额实际读取并复核。
+        let bytes = read_limited(&mut file, MAX_OSU_FILE_BYTES)
             .map_err(|error| CommandError::new("BEATMAP_READ_FAILED", error.to_string()))?;
+        if bytes.len() as u64 > MAX_OSU_FILE_BYTES {
+            return Err(CommandError::new(
+                "BEATMAP_READ_FAILED",
+                ".osu 文件超过 16 MB 读取限制",
+            ));
+        }
         Ok(ProviderBytes {
             bytes,
             suggested_filename: file_name,
@@ -419,11 +439,8 @@ impl ProviderRegistry {
                 retry_after(&response),
             ));
         }
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|error| CommandError::network(error.to_string()))?
-            .to_vec();
+        // 该入口只承载单难度 .osu（可能包成 JSON 数组），按 16 MiB 上限受限读取。
+        let bytes = bounded_body(response, code, source, MAX_OSU_FILE_BYTES).await?;
         if content_type.contains("json")
             && let Ok(value) = serde_json::from_slice::<Value>(&bytes)
             && let Some(data) = value.get("data").and_then(Value::as_array)
@@ -466,22 +483,54 @@ async fn parse_json<T: serde::de::DeserializeOwned>(
 }
 
 async fn parse_bytes(response: Response, code: &str) -> CommandResult<Vec<u8>> {
+    bounded_body(response, code, "provider", MAX_DOWNLOAD_BYTES).await
+}
+
+/// 流式读取响应体并施加体积上限：`Content-Length` 预检 + 实际累计字节
+/// 双重校验，防止异常镜像把内存撑爆。所有非流式镜像读取（官方 .osu、
+/// Nerinyan 整包、单难度 JSON）共用该入口。
+async fn bounded_body(
+    response: Response,
+    code: &str,
+    source: &str,
+    limit: u64,
+) -> CommandResult<Vec<u8>> {
     if !response.status().is_success() {
         return Err(status_error(
             &response,
             code,
-            "provider",
+            source,
             retry_after(&response),
         ));
     }
-    response
-        .bytes()
-        .await
-        .map(|bytes| bytes.to_vec())
-        .map_err(|error| CommandError::network(error.to_string()))
+    if response.content_length().is_some_and(|size| size > limit) {
+        return Err(CommandError::new(
+            "DOWNLOAD_TOO_LARGE",
+            format!("响应体积超过 {limit} 字节限制"),
+        ));
+    }
+    let mut response = response;
+    let mut bytes = Vec::new();
+    loop {
+        let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| CommandError::network(error.to_string()))?
+        else {
+            break;
+        };
+        if bytes.len() as u64 + chunk.len() as u64 > limit {
+            return Err(CommandError::new(
+                "DOWNLOAD_TOO_LARGE",
+                format!("响应体积超过 {limit} 字节限制"),
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
-/// 流式读取响应体：边下边回调进度，单包以 256 MiB 为限
+/// 流式读取响应体：边下边回调进度，单包以 [`MAX_DOWNLOAD_BYTES`] 为限
 /// （`Content-Length` 与累计字节数双重校验），并响应取消与传输看门狗。
 async fn parse_bytes_with_progress<F>(
     mut response: Response,
@@ -502,8 +551,7 @@ where
         ));
     }
     let total = response.content_length();
-    const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
-    if total.is_some_and(|size| size > MAX_ARCHIVE_BYTES) {
+    if total.is_some_and(|size| size > MAX_DOWNLOAD_BYTES) {
         return Err(CommandError::new(
             "DOWNLOAD_TOO_LARGE",
             "曲包超过 256 MiB 下载限制",
@@ -526,7 +574,7 @@ where
             }
         };
         let Some(chunk) = chunk else { break };
-        if bytes.len() as u64 + chunk.len() as u64 > MAX_ARCHIVE_BYTES {
+        if bytes.len() as u64 + chunk.len() as u64 > MAX_DOWNLOAD_BYTES {
             return Err(CommandError::new(
                 "DOWNLOAD_TOO_LARGE",
                 "曲包超过 256 MiB 下载限制",

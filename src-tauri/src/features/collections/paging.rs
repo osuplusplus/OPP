@@ -6,6 +6,7 @@ use super::{
 use crate::{
     error::{CommandError, CommandResult},
     features::local_analysis::LocalClient,
+    infrastructure::logging::{finish_span, global},
     state::AppState,
 };
 use serde::Serialize;
@@ -268,7 +269,11 @@ impl CollectionService {
         offset: usize,
         limit: usize,
         revision: u64,
+        custom_order: bool,
     ) -> CommandResult<CollectionEntryPage> {
+        let notebook = custom_order
+            .then(|| self.notebooks.get(folder_id))
+            .transpose()?;
         let file = self.value.lock()?;
         let folder = file
             .folders
@@ -283,14 +288,24 @@ impl CollectionService {
             ));
         }
         let limit = limit.clamp(1, 100);
-        Ok(CollectionEntryPage {
-            items: folder
+        let items = match notebook {
+            Some(notebook) => notebook
+                .ordered_entries(&folder.entries)
+                .into_iter()
+                .skip(offset)
+                .take(limit)
+                .cloned()
+                .collect(),
+            None => folder
                 .entries
                 .iter()
                 .skip(offset)
                 .take(limit)
                 .cloned()
                 .collect(),
+        };
+        Ok(CollectionEntryPage {
+            items,
             total: folder.entries.len(),
             offset,
             limit,
@@ -329,11 +344,38 @@ pub async fn query_collection_entries(
     offset: usize,
     limit: usize,
     revision: u64,
+    custom_order: Option<bool>,
 ) -> CommandResult<CollectionEntryPage> {
     crate::infrastructure::tasks::blocking_io("query_collection_entries", move || {
-        app.state::<AppState>()
-            .collections
-            .entry_page(&folder_id, offset, limit, revision)
+        app.state::<AppState>().collections.entry_page(
+            &folder_id,
+            offset,
+            limit,
+            revision,
+            custom_order.unwrap_or(false),
+        )
+    })
+    .await?
+}
+
+/// 仅调整 OPP 浏览器的排序，游戏收藏与图位保持原样。
+#[tauri::command]
+pub async fn move_collection_entry(
+    app: AppHandle,
+    folder_id: String,
+    entry_id: String,
+    from: usize,
+    to: usize,
+) -> CommandResult<()> {
+    crate::infrastructure::tasks::blocking_io("move_collection_entry", move || {
+        let span = global().map(|log| log.operation("collections", "move_collection_entry"));
+        let collections = &app.state::<AppState>().collections;
+        let result = collections.folder(&folder_id).and_then(|folder| {
+            collections
+                .notebooks
+                .move_entry(&folder_id, &folder.entries, &entry_id, from, to)
+        });
+        finish_span(span, result)
     })
     .await?
 }
@@ -528,7 +570,7 @@ mod tests {
                 .summaries(vec![], ClientSnapshot::Unavailable, None)
                 .unwrap();
             let page = service
-                .entry_page(&folder.id, 0, 12, summaries.folders[0].revision)
+                .entry_page(&folder.id, 0, 12, summaries.folders[0].revision, false)
                 .unwrap();
             let full_bytes = serde_json::to_vec(&service.snapshot(vec![]).unwrap())
                 .unwrap()
@@ -549,7 +591,7 @@ mod tests {
                             .summaries(vec![], ClientSnapshot::Unavailable, None)
                             .unwrap();
                         let page = service
-                            .entry_page(&folder.id, 0, 12, summaries.folders[0].revision)
+                            .entry_page(&folder.id, 0, 12, summaries.folders[0].revision, false)
                             .unwrap();
                         std::hint::black_box(serde_json::to_vec(&(summaries, page)).unwrap());
                     } else {
@@ -654,14 +696,14 @@ mod tests {
         service.rename(&a.id, "renamed").unwrap();
         assert_eq!(
             service
-                .entry_page(&a.id, 0, 12, revision_a)
+                .entry_page(&a.id, 0, 12, revision_a, false)
                 .unwrap_err()
                 .code,
             "COLLECTION_REVISION_CHANGED"
         );
         assert!(
             service
-                .entry_page(&b.id, 100, 12, revision_b)
+                .entry_page(&b.id, 100, 12, revision_b, false)
                 .unwrap()
                 .items
                 .is_empty()

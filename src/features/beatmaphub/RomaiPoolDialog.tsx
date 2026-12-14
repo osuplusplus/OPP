@@ -78,7 +78,7 @@ export function RomaiPoolDialog({ pool, open, onClose }: { pool: RomaiPoolSummar
   };
   const footer = <div className="hub-import-footer">
     {sync.error ? <div className="hub-error" role="alert"><p>{hubError(sync.error)}</p></div> : null}
-    {sync.isSuccess ? <div className="hub-feedback" role="status"><p>已同步为收藏夹（{sync.data.entry_count} 个图位），图位标识与缺失谱面可在收藏夹页管理。</p><Button size="sm" onClick={() => { onClose(); navigate(`/collections?${new URLSearchParams({ folder: sync.data.folder_id })}`); }}>前往收藏夹</Button></div> : null}
+    {sync.isSuccess ? <div className="hub-feedback opp-motion-arrive" role="status"><p>已同步为收藏夹（{sync.data.entry_count} 个图位），图位标识与缺失谱面可在收藏夹页管理。</p><Button size="sm" onClick={() => { onClose(); navigate(`/collections?${new URLSearchParams({ folder: sync.data.folder_id })}`); }}>前往收藏夹</Button></div> : null}
     <div className="hub-import-action">
       <p className="hub-muted">数据来自 romai.dev 公开图池库；同步会创建（或替换）同名收藏夹并保留图位标识。</p>
       <Button disabled={!data} onClick={download}><Download size={16} />下载图池</Button>

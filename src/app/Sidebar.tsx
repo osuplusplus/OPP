@@ -1,43 +1,17 @@
 import { osuUserUrl } from "../shared/lib/osuUrl";
-import { useEffect, useRef } from "react";
-import {
-  Database,
-  Brain,
-  Activity,
-  ExternalLink,
-  Film,
-  Heart,
-  Image,
-  LayoutDashboard,
-  ListMusic,
-  Map,
-  Music2,
-  PackageOpen,
-  Palette,
-  ScanSearch,
-  WandSparkles,
-  Settings,
-  Wrench,
-  Trophy,
-  Users,
-} from "lucide-react";
+import { Fragment, useEffect, useRef } from "react";
+import { ExternalLink, Settings } from "lucide-react";
 import { NavLink, useLocation } from "react-router-dom";
 import type { OwnProfile } from "../shared/types/osu";
 import { cn } from "../shared/lib/cn";
+import { SelectionIndicator } from "../shared/components/SelectionIndicator";
 import { Avatar } from "../shared/components/Avatar";
 import { Skeleton } from "../shared/components/ui";
 import { desktopApi } from "../shared/lib/tauri";
 import { GameLauncher } from "./GameLauncher";
+import { sidebarGroups, toolsFeature, type SidebarFeature } from "./sidebarNavigation";
 
-interface NavItemProps {
-  to: string;
-  label: string;
-  icon: typeof LayoutDashboard;
-  emphasis?: "beatmaps" | "similar" | "trainer";
-  onboarding?: string;
-}
-
-function NavItem({ to, label, icon: Icon, emphasis, onboarding }: NavItemProps) {
+function NavItem({ to, label, icon: Icon, emphasis, onboarding }: SidebarFeature) {
   const location = useLocation();
   // Only the data center has nested navigation.  Using prefix matching for
   // every item made “截图与回放” remain selected on /local/media/render.
@@ -46,7 +20,7 @@ function NavItem({ to, label, icon: Icon, emphasis, onboarding }: NavItemProps) 
 
   useEffect(() => {
     if (!active) return;
-    const frame = window.requestAnimationFrame(() => linkRef.current?.scrollIntoView({ block: "nearest" }));
+    const frame = window.requestAnimationFrame(() => linkRef.current?.scrollIntoView?.({ block: "nearest" }));
     return () => window.cancelAnimationFrame(frame);
   }, [active]);
 
@@ -62,6 +36,7 @@ function NavItem({ to, label, icon: Icon, emphasis, onboarding }: NavItemProps) 
       ref={linkRef}
       to={to}
     >
+      {active && <SelectionIndicator edge="left" group={to === "/tools" || to === "/settings" ? "sidebar-tools" : "sidebar-pages"} />}
       {emphasis ? (
         <span className={cn("grid size-7 shrink-0 place-items-center", emphasis === "beatmaps" ? "text-cyan-200" : emphasis === "similar" ? "text-violet-200" : "text-pink-200")}>
           <Icon className="size-4" />
@@ -81,38 +56,24 @@ function NavGroup({ label, children }: { label: string; children: React.ReactNod
   );
 }
 
-export function Sidebar({ profile, loading }: { profile?: OwnProfile; loading: boolean }) {
+export function Sidebar({ profile, loading, hiddenFeatures = [] }: { profile?: OwnProfile; loading: boolean; hiddenFeatures?: string[] }) {
+  const hidden = new Set(hiddenFeatures);
   return (
     <aside className="fixed bottom-0 left-0 top-[var(--titlebar-height)] z-40 flex w-[var(--sidebar-width)] flex-col overflow-hidden border-r border-[var(--line-subtle)] bg-[var(--surface-sidebar)] px-3 pb-3 pt-4">
       <nav aria-label="主导航" className="min-h-0 flex-1 overflow-y-auto pr-1">
-        <NavGroup label="核心功能">
-          <div data-onboarding="online-and-collections">
-            <NavItem emphasis="beatmaps" icon={Music2} label="在线谱面" to="/online/beatmaps" />
-            <NavItem emphasis="beatmaps" icon={ListMusic} label="歌单导入" to="/playlist-import" />
-            <NavItem emphasis="beatmaps" icon={Heart} label="谱面收藏夹" to="/collections" />
-            <NavItem emphasis="beatmaps" icon={PackageOpen} label="BeatmapHub" to="/beatmaphub" />
-          </div>
-          <NavItem emphasis="similar" icon={ScanSearch} label="相似谱面" onboarding="similar-beatmaps" to="/online/similar" />
-          <NavItem emphasis="similar" icon={Brain} label="技能分析" onboarding="skill-analysis" to="/skill-analysis" />
-          <NavItem emphasis="trainer" icon={Activity} label="生涯动态" to="/career" />
-          <NavItem emphasis="trainer" icon={Trophy} label="比赛公告" to="/community/tournaments" />
-          <NavItem emphasis="trainer" icon={Users} label="约玩大厅" to="/community/lobbies" />
-          <NavItem emphasis="trainer" icon={WandSparkles} label="谱面练习生成器" onboarding="trainer" to="/trainer" />
-        </NavGroup>
-        <NavGroup label="资料与资源">
-          <NavItem icon={Database} label="数据中心" onboarding="data-center" to="/data" />
-          <div data-onboarding="local-resources">
-            <NavItem icon={Map} label="本地谱面" to="/local/maps" />
-            <NavItem icon={Palette} label="本地皮肤" to="/local/skins" />
-            <NavItem icon={Image} label="截图与回放" to="/local/media" />
-          </div>
-        </NavGroup>
-        <NavGroup label="创作与工具">
-          <NavItem icon={Film} label="回放渲染" onboarding="replay-render" to="/local/media/render" />
-        </NavGroup>
+        {sidebarGroups.map(({ label, sections }) => {
+          const visible = sections.map(({ items, onboarding }) => ({ items: items.filter(({ to }) => !hidden.has(to)), onboarding })).filter(({ items }) => items.length);
+          if (!visible.length) return null;
+          return <NavGroup key={label} label={label}>
+            {visible.map(({ items, onboarding }) => {
+              const links = items.map((item) => <NavItem key={item.to} {...item} />);
+              return onboarding ? <div key={onboarding} data-onboarding={onboarding}>{links}</div> : <Fragment key={items[0].to}>{links}</Fragment>;
+            })}
+          </NavGroup>;
+        })}
       </nav>
       <GameLauncher />
-      <div className="mt-2 shrink-0"><NavItem icon={Wrench} label="工具集合" onboarding="tools" to="/tools" /><NavItem icon={Settings} label="设置" onboarding="settings" to="/settings" />{loading ? <div className="mt-2 flex items-center gap-3 px-2 py-1"><Skeleton className="size-8 rounded-lg" /><Skeleton className="h-3 w-20" /></div> : profile ? <div className="mt-2 flex items-center gap-3 border-t border-white/[0.06] px-2 pt-3"><Avatar className="size-8 rounded-lg border border-white/10" profile={profile} /><div className="min-w-0 flex-1"><p className="truncate text-xs font-semibold text-white">{profile.username}</p></div><button aria-label="在浏览器中打开个人主页" className="grid size-8 shrink-0 place-items-center rounded-md text-slate-500 transition-colors hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-primary)]" onClick={() => void desktopApi.openExternal(osuUserUrl(profile.id))} title="在浏览器中打开个人主页" type="button"><ExternalLink className="size-3.5" /></button></div> : null}</div>
+      <div className="mt-2 shrink-0">{!hidden.has(toolsFeature.to) && <NavItem {...toolsFeature} />}<NavItem icon={Settings} label="设置" onboarding="settings" to="/settings" />{loading ? <div className="mt-2 flex items-center gap-3 px-2 py-1"><Skeleton className="size-8 rounded-lg" /><Skeleton className="h-3 w-20" /></div> : profile ? <div className="mt-2 flex items-center gap-3 border-t border-white/[0.06] px-2 pt-3"><Avatar className="size-8 rounded-lg border border-white/10" profile={profile} /><div className="min-w-0 flex-1"><p className="truncate text-xs font-semibold text-white">{profile.username}</p></div><button aria-label="在浏览器中打开个人主页" className="grid size-8 shrink-0 place-items-center rounded-md text-slate-500 transition-colors hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-primary)]" onClick={() => void desktopApi.openExternal(osuUserUrl(profile.id))} title="在浏览器中打开个人主页" type="button"><ExternalLink className="size-3.5" /></button></div> : null}</div>
     </aside>
   );
 }

@@ -168,6 +168,8 @@ pub enum LocalPresenceScope {
 /// 旧版本配置文件缺少新字段时可无损加载。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
+    #[serde(default)]
+    pub hidden_sidebar_features: Vec<String>,
     #[serde(default = "default_true")]
     pub show_local_beatmap_presence: bool,
     #[serde(default)]
@@ -514,6 +516,7 @@ pub enum BeatmapDownloadProvider {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            hidden_sidebar_features: Vec::new(),
             show_local_beatmap_presence: true,
             local_beatmap_presence_scope: LocalPresenceScope::All,
             collection_backup_retention: default_collection_backup_retention(),

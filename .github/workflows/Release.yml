@@ -11,8 +11,8 @@ on:
         required: true
         type: string
 
-permissions:
-  contents: write
+# 顶层默认零权限；各 job 只声明各自需要的最小权限。
+permissions: {}
 
 env:
   RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
@@ -46,20 +46,34 @@ jobs:
 
     runs-on: ${{ matrix.platform }}
 
+    permissions:
+      # 草稿 Release 的创建与资产、更新清单上传（tauri-action / gh release）。
+      contents: write
+      # setup-node 与 rust-cache 保存构建缓存需要 actions: write。
+      actions: write
+
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7（官方 tag 当前指向 v7.0.1）
         with:
           # 手动发布时 tag 可以尚未创建；三个构建任务固定到同一触发提交。
           ref: ${{ github.sha }}
 
+      # 缺少签名密钥或客户端信任根未配置/错配时尽早失败（在漫长构建前），
+      # 绝不在未签名或不可验证的情况下发布更新清单。
+      - name: Verify update signing secrets are configured
+        if: matrix.platform == 'windows-latest' && matrix.kind == 'portable'
+        env:
+          RELEASE_MANIFEST_SIGNING_KEY: ${{ secrets.RELEASE_MANIFEST_SIGNING_KEY }}
+        shell: bash
+        run: node scripts/sign-update-manifest.mjs --check-keys --client-key src-tauri/src/features/update.rs
+
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 11
+        # 版本来自 package.json 的 packageManager 字段（pnpm@11.17.0）。
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4 标签对象 f40ffcd9 指向的提交（= v4.3.0）
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6（官方 tag 当前指向 v6.5.0）
         with:
           node-version: 22
           cache: pnpm
@@ -76,10 +90,10 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable 分支快照
 
       - name: Cache Rust build
-        uses: swatinem/rust-cache@v2
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2 标签对象 e9d7b9f1 指向的提交（= v2.9.3）
         with:
           workspaces: "./src-tauri -> target"
 
@@ -102,7 +116,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build and upload release assets
-        uses: tauri-apps/tauri-action@v1
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1（官方 tag 当前指向）
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -124,11 +138,13 @@ jobs:
           retryAttempts: 3
           tauriScript: ${{ matrix.tauri_script }}
 
-      - name: Create and upload portable update manifest
+      - name: Create, sign and upload portable update manifest
         if: matrix.platform == 'windows-latest' && matrix.kind == 'portable'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 签名私钥只在本步骤的进程环境中存在，不进入 job 级环境。
+          RELEASE_MANIFEST_SIGNING_KEY: ${{ secrets.RELEASE_MANIFEST_SIGNING_KEY }}
         run: |
           $version = $env:RELEASE_TAG -replace '^[vV]', ''
           $assetNames = gh release view $env:RELEASE_TAG --json assets --jq '.assets[].name'
@@ -148,12 +164,21 @@ jobs:
           [ordered]@{ version = $version; url = $assetUrl; sha256 = $sha256 } |
             ConvertTo-Json |
             Set-Content -Path "latest.json" -Encoding utf8
-          gh release upload $env:RELEASE_TAG "latest.json" --clobber
+          # 用 Ed25519 私钥（Actions secrets）对清单原始字节签名；脚本同时比对
+          # 客户端源码内置公钥，签名密钥与客户端信任根错配时拒绝发布。
+          node scripts/sign-update-manifest.mjs latest.json latest.json.sig --client-key src-tauri/src/features/update.rs
+          if ($LASTEXITCODE -ne 0) {
+            throw "Manifest signing failed; refusing to upload an unsigned update manifest."
+          }
+          gh release upload $env:RELEASE_TAG "latest.json" "latest.json.sig" --clobber
 
   publish-release:
     name: Publish complete release
     needs: build-and-release
     runs-on: ubuntu-22.04
+    permissions:
+      # 将全部资产就绪后的草稿 Release 转正。
+      contents: write
     steps:
       - name: Publish draft after every asset succeeds
         env:

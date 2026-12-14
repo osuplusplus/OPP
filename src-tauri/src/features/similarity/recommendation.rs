@@ -2,15 +2,12 @@
 
 use std::collections::HashSet;
 
-use osu_difficulty_runtime::ManiaGameMod;
+use osu_difficulty_runtime::{ManiaGameMod, recommendation::mania_score_mod};
 
 use crate::domain::Score;
 
 /// 推荐参考成绩（种子）的数量上限。
 pub const MAX_RECOMMENDATION_SEEDS: usize = 50;
-
-/// 附加 Mod 不改变键位排列，也不改变倍率，可以和标准倍率一起使用。
-const NEUTRAL_MANIA_MODS: [&str; 7] = ["NF", "SD", "PF", "HD", "FI", "FL", "CL"];
 
 /// 把用户给定的种子上限 clamp 到 [1, `MAX_RECOMMENDATION_SEEDS`]。
 pub fn requested_seed_limit(value: Option<usize>) -> usize {
@@ -70,7 +67,7 @@ pub fn mania_seed_ids(
         else {
             continue;
         };
-        let Some(game_mod) = supported_mania_mod(score) else {
+        let Some(game_mod) = mania_score_mod(&score.mods) else {
             if unusable_ids.insert(beatmap_id) {
                 selection.unusable_mod_scores += 1;
             }
@@ -94,52 +91,6 @@ pub fn mania_seed_ids(
         }
     }
     selection
-}
-
-/// 从成绩 Mod 列表推断标准 NM / DT / HT 变体：中性 Mod 直接忽略，
-/// NC / DC 分别折算为 DT / HT；遇到其他 Mod、两种倍率混用或自定义倍率
-/// 时返回 `None`——这些成绩无法对应到数据集的预计算特征。
-fn supported_mania_mod(score: &Score) -> Option<ManiaGameMod> {
-    let mut game_mod = ManiaGameMod::Nm;
-    for value in &score.mods {
-        let acronym = value
-            .as_str()
-            .or_else(|| value.get("acronym").and_then(serde_json::Value::as_str))?;
-        if acronym.eq_ignore_ascii_case("NM") || acronym.eq_ignore_ascii_case("NO_MOD") {
-            continue;
-        }
-        if NEUTRAL_MANIA_MODS
-            .iter()
-            .any(|neutral| acronym.eq_ignore_ascii_case(neutral))
-        {
-            continue;
-        }
-        let next = if acronym.eq_ignore_ascii_case("DT") || acronym.eq_ignore_ascii_case("NC") {
-            ManiaGameMod::Dt
-        } else if acronym.eq_ignore_ascii_case("HT") || acronym.eq_ignore_ascii_case("DC") {
-            ManiaGameMod::Ht
-        } else {
-            return None;
-        };
-        // 自定义倍率不是标准 1.5x / 0.75x，不能套用对应 Mod 的特征。
-        if let Some(rate) = value
-            .get("settings")
-            .and_then(|settings| settings.get("speed_change"))
-        {
-            let expected = next.clock_rate();
-            if rate
-                .as_f64()
-                .is_none_or(|value| (value - expected).abs() > 0.000_001)
-            {
-                return None;
-            }
-        }
-        if game_mod != ManiaGameMod::Nm && game_mod != next {
-            return None;
-        }
-        game_mod = next;
-    }
-    Some(game_mod)
 }
 
 #[cfg(test)]

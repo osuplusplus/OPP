@@ -363,14 +363,23 @@ pub(super) fn index_path(cache_dir: &Path, client: LocalClient) -> PathBuf {
 /// Incompatible or corrupted indexes are deliberately treated as cache misses.
 /// 先读主文件再读 `.bak` 备份；反序列化失败或版本不匹配都按缓存未命中
 /// 处理，交由下一次扫描整体重建。
-pub(super) fn load_index(cache_dir: &Path, client: LocalClient) -> Option<LocalIndex> {
+pub(super) fn load_index(
+    cache_dir: &Path,
+    client: LocalClient,
+    expected: Option<&str>,
+) -> Option<LocalIndex> {
     // 主索引损坏时尝试备份；架构或难度算法版本不匹配时主动失效并在下次扫描重建。
     let target = index_path(cache_dir, client);
     let backup = cache_dir.join(format!("{client}-index.json.bak"));
     [target, backup].into_iter().find_map(|path| {
         let bytes = fs::read(path).ok()?;
         let mut index: LocalIndex = serde_json::from_slice(&bytes).ok()?;
-        if index.schema != INDEX_SCHEMA || index.difficulty_algorithm != DIFFICULTY_ALGORITHM {
+        if index.schema != INDEX_SCHEMA
+            || index.difficulty_algorithm != DIFFICULTY_ALGORITHM
+            || index.summary.client != client
+            || index.summary.source_root != index.source_root
+            || expected.is_some_and(|revision| revision != index.summary.scanned_at)
+        {
             return None;
         }
         index.rebuild_runtime_indexes();

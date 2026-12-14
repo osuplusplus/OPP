@@ -1,3 +1,4 @@
+import { useOppReducedMotion } from "../../shared/lib/motionPreference";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Check, X } from "lucide-react";
 import { Button } from "../../shared/components/ui";
@@ -70,6 +71,7 @@ export function OnboardingTour({
   onClose: () => void;
   steps?: OnboardingStep[];
 }) {
+  const reduced = useOppReducedMotion() || reduceMotion;
   const [stepIndex, setStepIndex] = useState(0);
   const [targetBox, setTargetBox] = useState<TargetBox | null>(null);
   const [panelPosition, setPanelPosition] = useState<PanelPosition | null>(null);
@@ -88,7 +90,7 @@ export function OnboardingTour({
     const target = findStepTarget(step);
     target?.scrollIntoView({
       block: "nearest",
-      behavior: reduceMotion ? "auto" : "smooth",
+      behavior: reduced ? "auto" : "smooth",
     });
 
     /*
@@ -165,7 +167,7 @@ export function OnboardingTour({
       window.cancelAnimationFrame(frame);
       restoreExpandedState();
     };
-  }, [reduceMotion, step]);
+  }, [reduced, step]);
 
   useEffect(() => {
     const panel = panelRef.current;
@@ -232,7 +234,7 @@ export function OnboardingTour({
           left: panelPosition?.left ?? 16,
           opacity: panelPosition ? 1 : 0,
           top: panelPosition?.top ?? 16,
-          transition: "opacity 120ms ease",
+          transition: reduced ? undefined : "opacity 120ms ease",
         }}
         tabIndex={-1}
       >
@@ -241,7 +243,7 @@ export function OnboardingTour({
             <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[var(--theme-primary)]">
               {eyebrow} · {stepIndex + 1}/{steps.length}
             </p>
-            <h2 className="mt-2 text-xl font-semibold text-white" id="onboarding-title">{step.title}</h2>
+            <h2 key={stepIndex} className="opp-motion-arrive mt-2 text-xl font-semibold text-white" id="onboarding-title">{step.title}</h2>
           </div>
           <button
             aria-label="关闭新手引导"
@@ -252,7 +254,7 @@ export function OnboardingTour({
             <X className="size-4" />
           </button>
         </div>
-        <p className="mt-4 text-sm leading-6 text-slate-300" id="onboarding-description">{step.description}</p>
+        <p key={stepIndex} className="opp-motion-arrive mt-4 text-sm leading-6 text-slate-300" id="onboarding-description">{step.description}</p>
         {step.example ? (
           <div className="mt-4 rounded-lg border border-[var(--theme-primary-soft)] bg-[var(--theme-primary-muted)] px-3.5 py-3">
             <p className="text-xs font-semibold text-[var(--theme-primary-light)]">操作示例</p>
@@ -262,7 +264,7 @@ export function OnboardingTour({
         <div aria-hidden="true" className="mt-5 flex gap-1">
           {steps.map((item, index) => (
             <span
-              className={`h-1 flex-1 rounded-full ${index <= stepIndex ? "bg-[var(--theme-primary)]" : "bg-white/[0.1]"}`}
+              className={`h-1 flex-1 rounded-full transition-colors duration-150 ${index <= stepIndex ? "bg-[var(--theme-primary)]" : "bg-white/[0.1]"}`}
               key={item.title}
             />
           ))}

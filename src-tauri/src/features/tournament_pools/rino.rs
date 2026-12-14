@@ -1,11 +1,11 @@
-//! rino 图池来源：请求 ASC 星域杯官方 `map-selections` 接口，
+//! rino 图池来源：请求 ASC 星域杯官方 `map-selections` 接口的 v2 数据，
 //! 按 `season`/`category` 过滤，仅接受 `approved` 与 `padding` 均为 true 的记录。
 use std::{collections::HashSet, time::Duration};
 
 use futures_util::StreamExt;
 use serde::Deserialize;
 
-use super::models::{TournamentPool, TournamentPoolEntry, TournamentPoolRef};
+use super::models::{TournamentMod, TournamentPool, TournamentPoolEntry, TournamentPoolRef};
 use crate::{
     error::{CommandError, CommandResult},
     infrastructure::logging::{finish_span, global},
@@ -26,8 +26,9 @@ struct Response {
 #[serde(rename_all = "camelCase")]
 struct Selection {
     beatmap_id: i32,
-    selected_mods: String,
+    mod_group: String,
     mod_position: u32,
+    mod_raw_json: Vec<TournamentMod>,
     season: String,
     category: String,
     approved: bool,
@@ -42,7 +43,7 @@ struct Selection {
 }
 
 /// 校验 rino 接口响应并转换为图池：响应不超过 500 条，逐条要求 `approved` 与
-/// `padding` 为 true、赛季/阶段与引用一致且 (模组, 序号) 不重复；
+/// `padding` 为 true、赛季/阶段与引用一致且 (组别, 序号) 不重复；
 /// 条目按 NM、HD、HR、DT、FM、LZ、TB 的固定顺序排序（未知类型排在最后）。
 pub(super) fn decode(bytes: &[u8], reference: &TournamentPoolRef) -> CommandResult<TournamentPool> {
     reference.validate()?;
@@ -59,13 +60,14 @@ pub(super) fn decode(bytes: &[u8], reference: &TournamentPoolRef) -> CommandResu
     for item in response.data {
         if item.beatmap_id <= 0
             || item.mod_position == 0
-            || item.selected_mods.trim().is_empty()
-            || item.selected_mods.len() > 32
+            || item.mod_group.is_empty()
+            || item.mod_group.trim() != item.mod_group
+            || item.mod_group.len() > 32
             || !item.approved
             || !item.padding
             || item.season != reference.season
             || item.category != reference.category
-            || !slots.insert((item.selected_mods.clone(), item.mod_position))
+            || !slots.insert((item.mod_group.clone(), item.mod_position))
         {
             return Err(CommandError::new(
                 "INVALID_TOURNAMENT_RESPONSE",
@@ -74,8 +76,9 @@ pub(super) fn decode(bytes: &[u8], reference: &TournamentPoolRef) -> CommandResu
         }
         entries.push(TournamentPoolEntry {
             beatmap_id: item.beatmap_id,
-            selection_type: item.selected_mods,
+            selection_type: item.mod_group,
             position: item.mod_position,
+            mods: Some(item.mod_raw_json),
             selected_by: item.selected_by,
             selected_by_name: item.selected_by_username,
             comment: item.comment.unwrap_or_default(),

@@ -8,7 +8,7 @@ const BASE: &str = "https://inex.osekai.net/api";
 
 /// 统一请求入口：429 限流映射为专用错误码，其余失败分别按网络/服务端错误返回。
 async fn get(path: &str) -> CommandResult<Value> {
-    let client = http_client(HttpClientSpec {
+    let client: reqwest::Client = http_client(HttpClientSpec {
         // Medal detail endpoints are optional; keep the UI responsive when
         // Osekai is unreachable instead of leaving every dialog spinning.
         timeout: Some(std::time::Duration::from_secs(5)),

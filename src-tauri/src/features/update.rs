@@ -1,5 +1,6 @@
 //! 应用内更新：以 GitHub Tags 判断版本、以 Releases API 读取更新公告、
-//! 以官方清单校验并下载便携 EXE，交给便携更新助手完成原路径替换与重启。
+//! 以官方清单校验（受信公钥签名 + SHA256）并下载便携 EXE，
+//! 交给便携更新助手完成原路径替换与重启。
 use std::{
     env,
     path::Path,
@@ -7,6 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use ed25519_dalek::{PUBLIC_KEY_LENGTH, SIGNATURE_LENGTH, Signature, VerifyingKey};
 use futures_util::StreamExt;
 use reqwest::header::{ACCEPT, CACHE_CONTROL};
 use semver::Version;
@@ -25,6 +28,14 @@ use crate::{
 /// Releases 固定地址上的更新清单，含版本号、下载链接与 SHA256。
 const LATEST_MANIFEST_URL: &str =
     "https://github.com/osuplusplus/OPP/releases/latest/download/latest.json";
+/// 与清单配套的 Ed25519 分离签名文件；签名针对清单的原始字节。
+const LATEST_MANIFEST_SIGNATURE_URL: &str =
+    "https://github.com/osuplusplus/OPP/releases/latest/download/latest.json.sig";
+/// 受信任的清单签名公钥（Ed25519 公钥，Base64 标准编码，32 字节）。
+/// 这是内置的独立信任根：必须与 Release 工作流 secrets 中的
+/// `RELEASE_MANIFEST_SIGNING_KEY` 私钥配对，且不得随清单或资产一同分发，
+/// 否则同一发布渠道被攻破时可被替换。留空或非法时拒绝应用内自动更新。
+const RELEASE_MANIFEST_PUBLIC_KEY: &str = "";
 /// GitHub Tags API 地址；最新版本号以此为准。
 const GITHUB_TAGS_URL: &str = "https://api.github.com/repos/osuplusplus/OPP/tags?per_page=100";
 /// GitHub Releases API 地址前缀（按 tag 追加）；更新公告正文以此为准。
@@ -113,9 +124,15 @@ fn parse_release_version(value: &str) -> Result<Version, semver::Error> {
     Version::parse(value.trim().trim_start_matches(['v', 'V']))
 }
 
-/// 便携 EXE 自动更新仅支持 Windows x64；其他平台只能提示手动下载。
+/// 受信任公钥是否已配置；生产信任根缺失时整体降级为仅提示手动下载，
+/// 避免给用户一个注定失败的安装入口。
+fn trust_root_configured() -> bool {
+    parse_trusted_public_key(RELEASE_MANIFEST_PUBLIC_KEY).is_ok()
+}
+
+/// 便携 EXE 自动更新仅支持 Windows x64 且信任根已配置；其余情况提示手动下载。
 fn supports_auto_update() -> bool {
-    cfg!(all(target_os = "windows", target_arch = "x86_64"))
+    cfg!(all(target_os = "windows", target_arch = "x86_64")) && trust_root_configured()
 }
 
 /// 由清单构造检查结果：校验两侧版本号与下载地址合法性，`is_latest` 按语义化比较。
@@ -172,6 +189,29 @@ fn validate_download_url(value: &str) -> CommandResult<()> {
     Ok(())
 }
 
+/// 绑定清单版本与下载地址：官方下载路径（`/releases/download/<tag>/<资产>`）
+/// 中的发布 tag 必须与已签版本一致，防止已签内容被指向另一个版本的资产。
+fn validate_download_target(version: &Version, url: &str) -> CommandResult<()> {
+    let invalid = || {
+        CommandError::new(
+            "INVALID_UPDATE_URL",
+            "更新包下载地址与清单版本不一致，已拒绝安装",
+        )
+    };
+    let parsed = reqwest::Url::parse(url).map_err(|_| invalid())?;
+    let parts: Vec<&str> = parsed.path().split('/').collect();
+    let tag = parts
+        .get(5)
+        .copied()
+        .filter(|_| parts.get(4) == Some(&"download"))
+        .ok_or_else(invalid)?;
+    let tag_version = parse_release_version(tag).map_err(|_| invalid())?;
+    if tag_version != *version {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 /// 为官方下载地址追加国内镜像前缀；已是镜像地址则原样返回，避免重复拼接。
 fn mirror_download_url(value: &str) -> CommandResult<String> {
     if let Some(inner) = value.strip_prefix(RELEASE_MIRROR_PREFIX) {
@@ -209,6 +249,58 @@ fn parse_manifest_sha256(manifest: &UpdateManifest) -> CommandResult<[u8; 32]> {
     Ok(digest)
 }
 
+/// 解析内置的受信公钥；未配置或格式非法时返回信任根缺失错误（fail closed）。
+fn parse_trusted_public_key(value: &str) -> CommandResult<VerifyingKey> {
+    let invalid = || {
+        CommandError::new(
+            "UPDATE_TRUST_ROOT_MISSING",
+            "更新清单签名公钥未配置，已拒绝自动更新",
+        )
+    };
+    let raw = value.trim();
+    if raw.is_empty() {
+        return Err(invalid());
+    }
+    let bytes = STANDARD
+        .decode(raw)
+        .ok()
+        .filter(|bytes| bytes.len() == PUBLIC_KEY_LENGTH)
+        .and_then(|bytes| <[u8; PUBLIC_KEY_LENGTH]>::try_from(bytes).ok())
+        .ok_or_else(invalid)?;
+    VerifyingKey::from_bytes(&bytes).map_err(|_| invalid())
+}
+
+/// 用受信公钥验证清单原始字节的 Ed25519 签名；签名或内容不符一律拒绝。
+/// 这道独立于清单下载渠道的验证确保：即使 GitHub 账号或清单固定地址被篡改，
+/// 没有签名私钥的攻击者也无法让客户端接受伪造的更新。
+fn verify_manifest_signature_with_key(
+    raw_manifest: &[u8],
+    signature: &str,
+    public_key: &VerifyingKey,
+) -> CommandResult<()> {
+    let invalid = || {
+        CommandError::new(
+            "UPDATE_SIGNATURE_INVALID",
+            "更新清单签名验证失败，已取消安装（请稍后重试或手动下载更新）",
+        )
+    };
+    let bytes = STANDARD
+        .decode(signature.trim())
+        .ok()
+        .filter(|bytes| bytes.len() == SIGNATURE_LENGTH)
+        .ok_or_else(invalid)?;
+    let signature = Signature::from_slice(&bytes).map_err(|_| invalid())?;
+    public_key
+        .verify_strict(raw_manifest, &signature)
+        .map_err(|_| invalid())
+}
+
+/// 读取内置信任根并验证清单签名。
+fn verify_manifest_signature(raw_manifest: &[u8], signature: &str) -> CommandResult<()> {
+    let public_key = parse_trusted_public_key(RELEASE_MANIFEST_PUBLIC_KEY)?;
+    verify_manifest_signature_with_key(raw_manifest, signature, &public_key)
+}
+
 /// 构造更新专用 HTTP 客户端，User-Agent 携带版本号便于服务端区分来源。
 fn http_client(current_version: &str) -> CommandResult<reqwest::Client> {
     reqwest::Client::builder()
@@ -220,8 +312,8 @@ fn http_client(current_version: &str) -> CommandResult<reqwest::Client> {
         .map_err(|error| CommandError::network(format!("无法创建更新请求：{error}")))
 }
 
-/// 拉取官方 `latest.json` 更新清单。
-async fn fetch_manifest(client: &reqwest::Client) -> CommandResult<UpdateManifest> {
+/// 拉取官方 `latest.json` 更新清单的原始字节；签名验证与解析都基于这些字节。
+async fn fetch_manifest_bytes(client: &reqwest::Client) -> CommandResult<Vec<u8>> {
     let response = client
         .get(LATEST_MANIFEST_URL)
         .header(ACCEPT, "application/json")
@@ -235,8 +327,36 @@ async fn fetch_manifest(client: &reqwest::Client) -> CommandResult<UpdateManifes
             response.status()
         )));
     }
-    response.json::<UpdateManifest>().await.map_err(|error| {
-        CommandError::new("INVALID_RELEASE_DATA", format!("无法读取更新清单：{error}"))
+    response
+        .bytes()
+        .await
+        .map(|bytes| bytes.to_vec())
+        .map_err(|error| {
+            CommandError::new("INVALID_RELEASE_DATA", format!("无法读取更新清单：{error}"))
+        })
+}
+
+/// 拉取与清单配套的分离签名（Base64 文本）。签名文件很小，与清单一样
+/// 始终直连官方固定地址，不经过国内镜像。
+async fn fetch_manifest_signature(client: &reqwest::Client) -> CommandResult<String> {
+    let response = client
+        .get(LATEST_MANIFEST_SIGNATURE_URL)
+        .header(ACCEPT, "text/plain")
+        .header(CACHE_CONTROL, "no-cache")
+        .send()
+        .await
+        .map_err(|error| CommandError::network(format!("无法连接 GitHub：{error}")))?;
+    if !response.status().is_success() {
+        return Err(CommandError::network(format!(
+            "更新清单签名读取失败（HTTP {}）",
+            response.status()
+        )));
+    }
+    response.text().await.map_err(|error| {
+        CommandError::new(
+            "INVALID_RELEASE_DATA",
+            format!("无法读取更新清单签名：{error}"),
+        )
     })
 }
 
@@ -345,10 +465,22 @@ pub async fn download_and_install_update(
     let current_version = app.package_info().version.to_string();
     let client = http_client(&current_version)?;
     // 安装前重新读取清单，避免检查后 latest 指向了另一个版本。
-    let mut manifest = fetch_manifest(&client).await?;
-    manifest.version = fetch_latest_tag(&client).await?;
+    // 清单必须先通过内置公钥的 Ed25519 签名验证，才被接受和解析。
+    let raw_manifest = fetch_manifest_bytes(&client).await?;
+    let signature = fetch_manifest_signature(&client).await?;
+    if let Err(error) = verify_manifest_signature(&raw_manifest, &signature) {
+        crate::log_warn!("update", "更新清单签名验证失败：{}", error.message);
+        return Err(error);
+    }
+    // 已签清单是权威来源：版本、地址与哈希全部取自验签后的字节，不再被
+    // 外部 Tags API 覆盖；发布 tag 必须与清单版本一致，防止下载地址与
+    // 已签内容张冠李戴。
+    let manifest: UpdateManifest = serde_json::from_slice(&raw_manifest).map_err(|error| {
+        CommandError::new("INVALID_RELEASE_DATA", format!("无法读取更新清单：{error}"))
+    })?;
     let latest = parse_release_version(&manifest.version)
         .map_err(|_| CommandError::new("INVALID_RELEASE_TAG", "更新清单版本号无效"))?;
+    validate_download_target(&latest, &manifest.url)?;
     let expected = parse_release_version(&expected_version)
         .map_err(|_| CommandError::new("INVALID_UPDATE_VERSION", "目标更新版本号无效"))?;
     let current = parse_release_version(&current_version)
@@ -563,10 +695,21 @@ pub fn ignore_update_version(
 
 #[cfg(test)]
 mod tests {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
+
     use super::{
         UpdateManifest, build_update_result, mirror_download_url, parse_release_version,
-        validate_download_url,
+        parse_trusted_public_key, validate_download_target, validate_download_url,
+        verify_manifest_signature_with_key,
     };
+
+    /// 测试专用密钥材料（种子字节 1..=32），仅用于单测，不是生产信任根。
+    const TEST_PUBLIC_KEY_B64: &str = "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=";
+    const TEST_MANIFEST: &str = r#"{"version":"1.2.3","url":"https://github.com/osuplusplus/OPP/releases/download/v1.2.3/OPP_1.2.3_windows_x64_portable.exe","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#;
+    /// 由 scripts/sign-update-manifest.mjs（Node crypto）对 TEST_MANIFEST 签出的签名。
+    const PIPELINE_SIGNATURE_B64: &str =
+        "O2xA2Jk1QkF1ujCIsk7WFdxst7ddk4da0C5enzBkHmYYHoXIX/t+vFlVO/7Y1NWFhpjVWPkDF4waF8u3SUGABg==";
 
     fn manifest(version: &str) -> UpdateManifest {
         UpdateManifest {
@@ -672,5 +815,135 @@ mod tests {
             .expect_err("invalid version should fail");
 
         assert_eq!(error.code, "INVALID_RELEASE_TAG");
+    }
+
+    fn pipeline_test_key() -> VerifyingKey {
+        let bytes: [u8; 32] = STANDARD
+            .decode(TEST_PUBLIC_KEY_B64)
+            .expect("test public key must decode")
+            .try_into()
+            .expect("test public key must be 32 bytes");
+        VerifyingKey::from_bytes(&bytes).expect("test public key must be valid")
+    }
+
+    #[test]
+    fn accepts_manifest_signed_by_release_pipeline_key() {
+        // 跨实现一致性：发布流水线用 Node crypto 签发，客户端用 ed25519-dalek 验证。
+        verify_manifest_signature_with_key(
+            TEST_MANIFEST.as_bytes(),
+            PIPELINE_SIGNATURE_B64,
+            &pipeline_test_key(),
+        )
+        .expect("pipeline-generated signature must verify");
+    }
+
+    #[test]
+    fn rust_signing_matches_pipeline_signature_deterministically() {
+        // Ed25519 按规范确定性签名：同一密钥与内容得到逐字节相同的签名。
+        let mut seed = [0_u8; 32];
+        for (index, byte) in seed.iter_mut().enumerate() {
+            *byte = (index + 1) as u8;
+        }
+        let signature = SigningKey::from_bytes(&seed).sign(TEST_MANIFEST.as_bytes());
+        assert_eq!(
+            STANDARD.encode(signature.to_bytes()),
+            PIPELINE_SIGNATURE_B64
+        );
+    }
+
+    #[test]
+    fn rejects_tampered_manifest() {
+        let tampered = TEST_MANIFEST.replace("\"1.2.3\"", "\"9.9.9\"");
+        assert_ne!(tampered, TEST_MANIFEST);
+
+        let error = verify_manifest_signature_with_key(
+            tampered.as_bytes(),
+            PIPELINE_SIGNATURE_B64,
+            &pipeline_test_key(),
+        )
+        .expect_err("tampered manifest must fail");
+
+        assert_eq!(error.code, "UPDATE_SIGNATURE_INVALID");
+    }
+
+    #[test]
+    fn rejects_signature_from_untrusted_key() {
+        let forged = STANDARD.encode(
+            SigningKey::from_bytes(&[7_u8; 32])
+                .sign(TEST_MANIFEST.as_bytes())
+                .to_bytes(),
+        );
+
+        let error = verify_manifest_signature_with_key(
+            TEST_MANIFEST.as_bytes(),
+            &forged,
+            &pipeline_test_key(),
+        )
+        .expect_err("untrusted key signature must fail");
+
+        assert_eq!(error.code, "UPDATE_SIGNATURE_INVALID");
+    }
+
+    #[test]
+    fn rejects_malformed_signatures() {
+        let key = pipeline_test_key();
+        let cases = ["", "not-base64!!", "AAAA", &"aa".repeat(64)];
+        for signature in cases {
+            let error =
+                verify_manifest_signature_with_key(TEST_MANIFEST.as_bytes(), signature, &key)
+                    .expect_err("malformed signature must fail");
+
+            assert_eq!(error.code, "UPDATE_SIGNATURE_INVALID");
+        }
+    }
+
+    #[test]
+    fn ignores_surrounding_whitespace_in_signature() {
+        let padded = format!("{PIPELINE_SIGNATURE_B64}\n");
+
+        verify_manifest_signature_with_key(TEST_MANIFEST.as_bytes(), &padded, &pipeline_test_key())
+            .expect("trimmed signature must verify");
+    }
+
+    #[test]
+    fn trust_root_must_be_configured_and_valid() {
+        let cases = ["", "   ", "not-base64!!", &"aa".repeat(20)];
+        for value in cases {
+            let error = parse_trusted_public_key(value).expect_err("invalid trust root must fail");
+
+            assert_eq!(error.code, "UPDATE_TRUST_ROOT_MISSING");
+        }
+        parse_trusted_public_key(TEST_PUBLIC_KEY_B64).expect("valid trust root must parse");
+    }
+
+    #[test]
+    fn binds_manifest_version_to_download_tag() {
+        let version = parse_release_version("1.2.3").expect("version must parse");
+        validate_download_target(
+            &version,
+            "https://github.com/osuplusplus/OPP/releases/download/v1.2.3/OPP_1.2.3_windows_x64_portable.exe",
+        )
+        .expect("matching tag must pass");
+
+        let mismatch = validate_download_target(
+            &version,
+            "https://github.com/osuplusplus/OPP/releases/download/v9.9.9/OPP.exe",
+        )
+        .expect_err("version/tag mismatch must fail");
+        assert_eq!(mismatch.code, "INVALID_UPDATE_URL");
+
+        let page = validate_download_target(
+            &version,
+            "https://github.com/osuplusplus/OPP/releases/tag/v1.2.3",
+        )
+        .expect_err("release page URL must fail");
+        assert_eq!(page.code, "INVALID_UPDATE_URL");
+
+        let untagged = validate_download_target(
+            &version,
+            "https://github.com/osuplusplus/OPP/releases/download/latest/OPP.exe",
+        )
+        .expect_err("non-semantic tag must fail");
+        assert_eq!(untagged.code, "INVALID_UPDATE_URL");
     }
 }

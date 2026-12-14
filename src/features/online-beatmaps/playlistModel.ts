@@ -6,7 +6,7 @@ import type {
 import { createDefaultSearchQuery } from "./filters";
 
 /**
- * 网易云歌单与 osu! 谱面搜索之间的纯转换逻辑。
+ * 歌单曲目与 osu! 谱面搜索之间的纯转换逻辑。
  *
  * 这里刻意不依赖 React、Tauri 与网络：歌单解析、标题清洗、查询构造与匹配打分
  * 都可以直接单元测试。读取歌单、发起搜索与下载编排由调用方负责。
@@ -21,7 +21,7 @@ export interface PlaylistEntry {
   /** 原始行号，从 1 开始，用于在界面上定位到具体某一行。 */
   line: number;
   /**
-   * 歌单给出的时长（毫秒）。来自网易云接口，手动粘贴的列表没有这个值。
+   * 歌单给出的时长（毫秒）。手动粘贴的列表没有这个值。
    *
    * 这是唯一无法伪造的身份特征：同名不同曲的名字可以完全一样，时长不会。
    */
@@ -324,29 +324,6 @@ export function parsePlaylistText(text: string): PlaylistEntry[] {
     });
   });
   return entries;
-}
-
-/**
- * 从网易云歌单链接、分享文案或纯数字中提取歌单 ID。
- *
- * 无法识别时返回 null，调用方应把输入当作歌单文本处理。
- */
-export function parsePlaylistId(input: string): string | null {
-  const value = input.trim();
-  if (!value) return null;
-  if (/^\d{4,}$/.test(value)) return value;
-
-  const patterns = [
-    /playlist\?[^\s#]*?\bid=(\d{4,})/i,
-    /playlist\/(\d{4,})/i,
-    /[?&]id=(\d{4,})/i,
-  ];
-  for (const pattern of patterns) {
-    const matched = value.match(pattern)?.[1];
-    if (matched) return matched;
-  }
-  if (!/^https?:\/\//i.test(value)) return null;
-  return value.match(/(\d{4,})/)?.[1] ?? null;
 }
 
 /** 把歌手字段拆成多个艺人名，去重并保持原顺序。 */

@@ -1,7 +1,7 @@
 //! 播放服务：`MusicRuntime` 对外提供状态快照与动作分发，
 //! 实际播放由独立的 `Worker` 线程串行处理，驱动 `rodio` 音频输出、
 //! 状态发布（前端事件 + 系统媒体面板）与 JSON 持久化。
-use super::{models::*, queue::Navigation};
+use super::{models::*, persistence::SaveQueue, queue::Navigation};
 use crate::{
     error::{CommandError, CommandResult},
     infrastructure::logging::global,
@@ -9,7 +9,8 @@ use crate::{
 };
 use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink, Source};
 use std::{
-    fs,
+    fs::{self, File},
+    io::{BufReader, Cursor, Read, Seek},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, RwLock,
@@ -55,8 +56,8 @@ pub struct MusicRuntime {
     pub(crate) directory: PathBuf,
     /// 用户操作版本号：新的队列操作会使先前异步构建的队列结果作废。
     pub(crate) intent: Arc<AtomicU64>,
-    /// 持久化互斥锁：让 `shutdown` 的紧急写盘与工作线程的常规写盘互斥。
-    persistence: Arc<Mutex<()>>,
+    saves: Arc<SaveQueue>,
+    writer: Mutex<Option<thread::JoinHandle<()>>>,
 }
 
 impl MusicRuntime {
@@ -135,7 +136,8 @@ impl MusicRuntime {
             switching: Mutex::new(None),
             directory,
             intent: Arc::new(AtomicU64::new(0)),
-            persistence: Arc::new(Mutex::new(())),
+            saves: Arc::new(SaveQueue::default()),
+            writer: Mutex::new(None),
         })
     }
     /// 启动工作线程并接入系统媒体控制。
@@ -147,9 +149,16 @@ impl MusicRuntime {
         *self.sender.lock().unwrap() = Some(tx.clone());
         let state = self.state.clone();
         let queue = self.queue.clone();
-        let directory = self.directory.clone();
         let intent = self.intent.clone();
-        let persistence = self.persistence.clone();
+        let saves = self.saves.clone();
+        let directory = self.directory.clone();
+        *self.writer.lock().unwrap() = Some(
+            thread::Builder::new()
+                .name("opp-music-save".into())
+                .spawn(move || saves.write(&directory))
+                .expect("music persistence thread"),
+        );
+        let saves = self.saves.clone();
         thread::Builder::new()
             .name("opp-music".into())
             .spawn(move || {
@@ -159,7 +168,6 @@ impl MusicRuntime {
                     state: current,
                     shared: state,
                     queue,
-                    directory,
                     stream: None,
                     sink: None,
                     navigation: Navigation::default(),
@@ -167,7 +175,8 @@ impl MusicRuntime {
                     last_save: Instant::now(),
                     last_publish: Instant::now(),
                     intent: intent.clone(),
-                    persistence,
+                    saves,
+                    queue_dirty: false,
                 };
                 worker.media = super::media::attach(app, hwnd, move |action| {
                     if !matches!(
@@ -184,13 +193,11 @@ impl MusicRuntime {
                 // 主循环：500ms 超时轮询，即使没有请求也周期执行 tick（进度/发布/持久化）。
                 loop {
                     match rx.recv_timeout(Duration::from_millis(500)) {
-                        // 停机：保存进度后退出循环，线程随之结束。
+                        // 停机时由运行时刷新写盘线程，不等待播放线程。
                         Ok(Request {
                             action: Action::Shutdown,
                             reply,
                         }) => {
-                            worker.update_position();
-                            worker.persist(false);
                             if let Some(reply) = reply {
                                 let _ = reply.send(Ok(()));
                             }
@@ -203,7 +210,6 @@ impl MusicRuntime {
                                 crate::log_error!("music_player", "{}", error.message);
                             }
                             worker.publish(true);
-                            worker.persist(false);
                             if let Some(reply) = request.reply {
                                 let _ = reply.send(result);
                             }
@@ -231,7 +237,7 @@ impl MusicRuntime {
             .map_err(|_| failure("播放服务已停止"))?;
         receive.await.map_err(|_| failure("播放服务已停止"))?
     }
-    /// 请求工作线程停机，并立即把状态与会话落盘（不等线程退出）。
+    /// 请求工作线程停机，并刷新已发布的播放状态、队列与窗口会话。
     pub fn shutdown(&self) {
         if let Ok(sender) = self.sender.lock()
             && let Some(sender) = sender.as_ref()
@@ -241,11 +247,10 @@ impl MusicRuntime {
                 reply: None,
             });
         }
-        // Never wait for the worker on the GUI thread: it may be awaiting a window operation.
-        if let Ok(snapshot) = self.snapshot()
-            && let Ok(_guard) = self.persistence.lock()
-        {
-            let _ = write_json(&self.directory.join("state.json"), &snapshot);
+        // The writer only touches disk. The playback worker may be awaiting the GUI thread.
+        if let Some(writer) = self.writer.lock().unwrap().take() {
+            self.saves.close(self.state.lock().unwrap().clone());
+            let _ = writer.join();
         }
         if let Ok(session) = self.session.lock() {
             let _ = write_json(&self.directory.join("window.json"), &*session);
@@ -287,6 +292,48 @@ impl MusicRuntime {
 /// 构造错误码为 `MUSIC_PLAYER_ERROR` 的播放器错误。
 pub(crate) fn failure(message: impl Into<String>) -> CommandError {
     CommandError::new("MUSIC_PLAYER_ERROR", message)
+}
+
+trait AudioInput: Read + Seek + Send + Sync {}
+impl<T: Read + Seek + Send + Sync> AudioInput for T {}
+
+type AudioDecoder = Decoder<BufReader<Box<dyn AudioInput>>>;
+
+fn open_audio(
+    path: &Path,
+    span: Option<&crate::infrastructure::logging::LogSpan>,
+) -> CommandResult<AudioDecoder> {
+    // Read ordinary beatmap audio off the output callback, keeping the original
+    // compressed bytes. Large files still stream with bounded memory.
+    const MAX_PRELOAD_BYTES: u64 = 32 * 1024 * 1024;
+    let result = (|| -> CommandResult<(Box<dyn AudioInput>, u64)> {
+        let mut file = File::open(path)?;
+        let mut length = file.metadata()?.len();
+        if length <= MAX_PRELOAD_BYTES {
+            let mut bytes = Vec::with_capacity(length as usize);
+            file.by_ref()
+                .take(MAX_PRELOAD_BYTES + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 <= MAX_PRELOAD_BYTES {
+                length = bytes.len() as u64;
+                return Ok((Box::new(Cursor::new(bytes)), length));
+            }
+            // A file may grow after metadata is read.
+            file.rewind()?;
+            length = file.metadata()?.len();
+        }
+        Ok((Box::new(file), length))
+    })();
+    if let Some(span) = span {
+        span.fs_op("read", path, &result);
+    }
+    let (input, length) = result?;
+    Decoder::builder()
+        .with_data(BufReader::new(input))
+        .with_byte_len(length)
+        .with_seekable(true)
+        .build()
+        .map_err(|error| failure(error.to_string()))
 }
 /// 读取并反序列化 JSON；文件缺失或内容损坏都返回 `None`（回退默认值），
 /// 保证损坏的持久化文件不会阻止应用启动。
@@ -332,7 +379,6 @@ struct Worker {
     /// 与命令层共享的状态（`snapshot` 的数据源）。
     shared: Arc<Mutex<PlayerState>>,
     queue: Arc<RwLock<Vec<Track>>>,
-    directory: PathBuf,
     /// rodio 输出流；全部曲目失败或清空队列时释放。
     stream: Option<OutputStream>,
     /// 当前曲目的播放 Sink；`empty()` 表示已播完。
@@ -345,7 +391,8 @@ struct Worker {
     last_save: Instant,
     last_publish: Instant,
     intent: Arc<AtomicU64>,
-    persistence: Arc<Mutex<()>>,
+    saves: Arc<SaveQueue>,
+    queue_dirty: bool,
 }
 impl Worker {
     fn ids(&self) -> Vec<String> {
@@ -374,7 +421,6 @@ impl Worker {
             .find(|t| t.info.id == id)
             .cloned()
             .ok_or_else(|| failure("歌曲已不在队列中"))?;
-        self.sink.take();
         self.state.playing = false;
         self.state.current = Some(track.info.clone());
         self.state.position = 0.0;
@@ -388,13 +434,9 @@ impl Worker {
         }
         for asset in &track.assets {
             let span = global().map(|l| l.operation("music_player", "open_audio"));
-            let result = asset.checked_path(&asset.audio).and_then(|path| {
-                let file = fs::File::open(&path);
-                if let Some(s) = &span {
-                    s.fs_op("read", &path, &file);
-                }
-                Decoder::try_from(file?).map_err(|e| failure(e.to_string()))
-            });
+            let result = asset
+                .checked_path(&asset.audio)
+                .and_then(|path| open_audio(&path, span.as_ref()));
             let decoder = match crate::infrastructure::logging::finish_span(span, result) {
                 Ok(d) => d,
                 Err(_) => continue,
@@ -419,6 +461,8 @@ impl Worker {
             {
                 crate::log_warn!("music_player", "无法跳转：{}", error);
             }
+            // Keep the previous track audible while the next file opens and seeks.
+            self.sink.take();
             sink.play();
             self.sink = Some(sink);
             self.state.duration = duration;
@@ -472,6 +516,7 @@ impl Worker {
                 .find(|v| !tried.contains(v));
         }
         self.state.playing = false;
+        self.sink.take();
         self.stream.take();
         Err(failure("队列中没有可播放的歌曲，请检查本地文件或音频设备"))
     }
@@ -492,7 +537,7 @@ impl Worker {
                 self.state.resource_id = None;
                 self.state.queue_version += 1;
                 *self.queue.write().unwrap() = tracks;
-                self.persist(true);
+                self.queue_dirty = true;
             }
             Action::Queue(tracks, append, preview, missing, intent) => {
                 if intent != self.intent.load(Ordering::Relaxed) {
@@ -535,7 +580,7 @@ impl Worker {
                 } else {
                     Ok(())
                 };
-                self.persist(true);
+                self.queue_dirty = true;
                 playback?;
                 if missing > 0 {
                     self.state.notice = Some(format!("已跳过 {missing} 项本地缺失歌曲"));
@@ -622,7 +667,7 @@ impl Worker {
                 self.state.queue_version += 1;
                 self.state.total = self.queue.read().unwrap().len();
                 self.navigation.reset();
-                self.persist(true);
+                self.queue_dirty = true;
                 if self.state.current.as_ref().is_some_and(|t| t.id == id) {
                     let playing = self.state.playing;
                     self.sink.take();
@@ -655,7 +700,7 @@ impl Worker {
                 self.state.playing = false;
                 self.state.notice = None;
                 self.state.queue_version += 1;
-                self.persist(true);
+                self.queue_dirty = true;
             }
         }
         Ok(())
@@ -704,9 +749,6 @@ impl Worker {
             } else {
                 self.publish(false);
             }
-            if self.last_save.elapsed() >= Duration::from_secs(10) {
-                self.persist(false);
-            }
         } else if changed {
             self.publish(true);
         }
@@ -717,6 +759,11 @@ impl Worker {
         if !force && self.last_publish.elapsed() < Duration::from_millis(500) {
             return;
         }
+        let queue = if std::mem::take(&mut self.queue_dirty) {
+            Some(self.queue.read().unwrap().clone())
+        } else {
+            None
+        };
         // The window coordinator owns mini; avoid overwriting a transition with an old worker snapshot.
         {
             let mut shared = self.shared.lock().unwrap();
@@ -724,6 +771,10 @@ impl Worker {
             self.state.version = self.state.version.max(shared.version) + 1;
             self.state.mini = shared.mini;
             *shared = self.state.clone();
+            if force || queue.is_some() || self.last_save.elapsed() >= Duration::from_secs(10) {
+                self.saves.submit(self.state.clone(), queue);
+                self.last_save = Instant::now();
+            }
         }
         let visible = self
             .app
@@ -738,20 +789,42 @@ impl Worker {
         }
         self.last_publish = Instant::now();
     }
-    /// 保存 `state.json`；`queue` 为真时改存 `queue.json`。失败仅记日志。
-    fn persist(&mut self, queue: bool) {
-        let _guard = self.persistence.lock().unwrap();
-        let result = if queue {
-            write_json(
-                &self.directory.join("queue.json"),
-                &*self.queue.read().unwrap(),
-            )
-        } else {
-            write_json(&self.directory.join("state.json"), &self.state)
-        };
-        if let Err(error) = result {
-            crate::log_warn!("music_player", "保存播放状态失败：{}", error.message);
+}
+
+#[cfg(test)]
+mod audio_tests {
+    use super::*;
+
+    #[test]
+    fn small_audio_is_seekable_after_the_source_file_is_removed() {
+        let directory = tempfile::tempdir().unwrap();
+        // lazer stores audio by hash, without a filename extension.
+        let path = directory.path().join("audio-hash");
+        let sample_rate = 8000_u32;
+        let data_len = sample_rate * 2 * 3;
+        let mut wav = Vec::new();
+        wav.extend(b"RIFF");
+        wav.extend((36 + data_len).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16_u32.to_le_bytes());
+        wav.extend(1_u16.to_le_bytes()); // PCM
+        wav.extend(1_u16.to_le_bytes()); // mono
+        wav.extend(sample_rate.to_le_bytes());
+        wav.extend((sample_rate * 2).to_le_bytes());
+        wav.extend(2_u16.to_le_bytes()); // bytes per frame
+        wav.extend(16_u16.to_le_bytes()); // bits per sample
+        wav.extend(b"data");
+        wav.extend(data_len.to_le_bytes());
+        for _ in 0..data_len / 2 {
+            wav.extend(16_384_i16.to_le_bytes());
         }
-        self.last_save = Instant::now();
+        fs::write(&path, wav).unwrap();
+
+        let mut source = open_audio(&path, None).unwrap();
+        assert_eq!(source.total_duration(), Some(Duration::from_secs(3)));
+        fs::remove_file(&path).unwrap();
+        source.try_seek(Duration::from_secs(2)).unwrap();
+        assert_eq!(source.next(), Some(0.5));
+        assert_eq!(source.count(), sample_rate as usize - 1);
     }
 }

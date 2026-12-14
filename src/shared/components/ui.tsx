@@ -143,7 +143,7 @@ export function EmptyState({
   action?: ReactNode;
 }) {
   return (
-    <Card className="grid min-h-64 place-items-center p-8 text-center">
+    <Card className="opp-motion-arrive grid min-h-64 place-items-center p-8 text-center">
       <div className="max-w-md">
         <div className="mx-auto mb-4 grid size-11 place-items-center border-y border-[var(--line-strong)] text-[var(--theme-primary)]">
           {icon ?? <AlertCircle className="size-5" />}

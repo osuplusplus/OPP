@@ -3,20 +3,32 @@
  * 从设置初始化主题变量、屏蔽浏览器右键菜单。
  */
 
+import { setAppReducedMotion } from "./motionPreference";
+
 interface EntryThemeSettings {
+  reduce_motion?: boolean;
   theme_mode?: string | null;
   theme_primary?: string | null;
+  theme_secondary?: string | null;
 }
 
 /** 一次性应用持久化的主题；读取失败时保持内置默认值。 */
 export function applyEntryTheme(
-  settings: Promise<EntryThemeSettings | null | undefined>,
+  loadSettings: () => Promise<EntryThemeSettings | null | undefined>,
+  subscribe: (onChange: (reduced: boolean) => void) => Promise<() => void>,
 ): void {
-  void settings
+  let receivedPreference = false;
+  // Subscribe before reading the snapshot so a recent setting cannot be lost at startup.
+  void subscribe((reduced) => {
+    receivedPreference = true;
+    setAppReducedMotion(reduced);
+  }).catch(() => {}).then(loadSettings)
     .then((value) => {
+      if (!receivedPreference) setAppReducedMotion(value?.reduce_motion === true);
       const root = document.documentElement;
       root.dataset.themeMode = value?.theme_mode ?? "dark";
       root.dataset.themePrimary = value?.theme_primary ?? "cyan";
+      root.dataset.themeSecondary = value?.theme_secondary ?? "cyan";
     })
     .catch(() => {});
 }

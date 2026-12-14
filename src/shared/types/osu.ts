@@ -15,4 +15,4 @@ export * from "./osu/community";
 export * from "./osu/beatmaphub";
 export * from "./osu/trainer";
 export * from "./osu/skins";
-export * from "./osu/neteasePlaylist";
+export * from "./osu/musicPlaylist";

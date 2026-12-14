@@ -16,6 +16,7 @@ const api = vi.hoisted(() => ({
   prepareBeatmapDownloadRetry: vi.fn(),
   cancelBeatmapDownloadJob: vi.fn(),
   openDownloadedPath: vi.fn(),
+  openExternal: vi.fn(),
   openBeatmapFiles: vi.fn(),
 }));
 vi.mock("../../shared/lib/tauri", () => ({ desktopApi: api }));
@@ -43,6 +44,7 @@ beforeEach(() => {
   api.getBeatmapDownloadDefaultDirectory.mockResolvedValue("/downloads");
   api.getBeatmapDownloadJobs.mockResolvedValue([]);
   api.onBeatmapDownloadJob.mockResolvedValue(() => undefined);
+  api.openExternal.mockResolvedValue(undefined);
 });
 
 it("opens confirmation before submitting and passes the chosen directory, fallback source, and client", async () => {
@@ -65,6 +67,21 @@ it("opens confirmation before submitting and passes the chosen directory, fallba
     title: map.title, destination: "/chosen", provider: "nekoha", include_video: false, overwrite: false,
     target: { kind: "beatmapsets", items: [map], client: "lazer" },
   });
+});
+
+it("opens selected beatmapsets on the official site without enqueuing a mirror job", async () => {
+  const user = userEvent.setup();
+  mount();
+  const other = { ...map, beatmapset_id: 74, title: "Another song" };
+  act(() => { void requestBeatmapDownload({ title: "选中谱面", items: [map, other] }); });
+  const dialog = within(await screen.findByRole("dialog", { name: "下载谱面" }));
+  const select = dialog.getByRole("combobox", { name: "首选下载源" });
+  await dialog.findByRole("option", { name: "osu! 官网（浏览器）" });
+  await user.selectOptions(select, "official");
+  expect(dialog.queryByRole("button", { name: "选择目录" })).not.toBeInTheDocument();
+  await user.click(dialog.getByRole("button", { name: /Another song/ }));
+  expect(api.openExternal).toHaveBeenCalledExactlyOnceWith("https://osu.ppy.sh/beatmapsets/74");
+  expect(api.submitBeatmapDownload).not.toHaveBeenCalled();
 });
 
 it("shows the shared rate, ignores older snapshots and cancels a specific queued task", async () => {

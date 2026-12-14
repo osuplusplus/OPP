@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "./shared/components/interactionMotion.css";
+@import "./shared/components/themeColors.css";
 
 :root {
   --titlebar-height: 44px;
@@ -14,14 +15,6 @@
   --surface-raised: #1a1d22;
   --text: #f4f2ee;
   --text-muted: #aaa6ae;
-  --theme-primary: #67e8f9;
-  --theme-primary-strong: #a5f3fc;
-  --theme-primary-light: #cffafe;
-  --theme-primary-muted: rgba(103, 232, 249, 0.12);
-  --theme-primary-soft: rgba(103, 232, 249, 0.28);
-  --theme-primary-glow: rgba(103, 232, 249, 0.16);
-  --theme-secondary: #fb7185;
-  --on-primary: #071014;
   --canvas-grid: rgba(255, 255, 255, 0.022);
   --line-subtle: rgba(255, 255, 255, 0.075);
   --line-strong: rgba(255, 255, 255, 0.14);
@@ -55,14 +48,6 @@
   --surface-raised: #ffffff;
   --text: #17181c;
   --text-muted: #475569;
-  --theme-primary: #2563eb;
-  --theme-primary-strong: #1d4ed8;
-  --theme-primary-light: #1e40af;
-  --theme-primary-muted: rgba(37, 99, 235, 0.11);
-  --theme-primary-soft: rgba(37, 99, 235, 0.28);
-  --theme-primary-glow: rgba(37, 99, 235, 0.12);
-  --theme-secondary: #be185d;
-  --on-primary: #ffffff;
   --canvas-grid: rgba(15, 23, 42, 0.035);
   --line-subtle: rgba(15, 23, 42, 0.105);
   --line-strong: rgba(15, 23, 42, 0.19);
@@ -150,24 +135,6 @@
 :root[data-theme-mode="dark"] [class*="text-slate-500"] { color: #89858f; }
 :root[data-theme-mode="dark"] [class*="text-slate-600"],
 :root[data-theme-mode="dark"] [class*="text-slate-700"] { color: #6f6b75; }
-
-:root[data-theme-primary="blue"] { --theme-primary: #60a5fa; --theme-primary-strong: #93c5fd; --theme-primary-light: #dbeafe; --theme-primary-muted: rgba(96,165,250,.13); --theme-primary-soft: rgba(96,165,250,.30); --theme-primary-glow: rgba(96,165,250,.16); }
-:root[data-theme-primary="violet"] { --theme-primary: #a78bfa; --theme-primary-strong: #c4b5fd; --theme-primary-light: #ede9fe; --theme-primary-muted: rgba(167,139,250,.13); --theme-primary-soft: rgba(167,139,250,.30); --theme-primary-glow: rgba(167,139,250,.16); }
-:root[data-theme-primary="pink"] { --theme-primary: #f472b6; --theme-primary-strong: #f9a8d4; --theme-primary-light: #fce7f3; --theme-primary-muted: rgba(244,114,182,.13); --theme-primary-soft: rgba(244,114,182,.30); --theme-primary-glow: rgba(244,114,182,.16); }
-:root[data-theme-primary="orange"] { --theme-primary: #fb923c; --theme-primary-strong: #fdba74; --theme-primary-light: #ffedd5; --theme-primary-muted: rgba(251,146,60,.13); --theme-primary-soft: rgba(251,146,60,.30); --theme-primary-glow: rgba(251,146,60,.16); }
-:root[data-theme-primary="green"] { --theme-primary: #4ade80; --theme-primary-strong: #86efac; --theme-primary-light: #dcfce7; --theme-primary-muted: rgba(74,222,128,.13); --theme-primary-soft: rgba(74,222,128,.30); --theme-primary-glow: rgba(74,222,128,.16); }
-:root[data-theme-secondary="cyan"] { --theme-secondary: #22d3ee; }
-:root[data-theme-secondary="blue"] { --theme-secondary: #60a5fa; }
-:root[data-theme-secondary="violet"] { --theme-secondary: #a78bfa; }
-:root[data-theme-secondary="pink"] { --theme-secondary: #f472b6; }
-:root[data-theme-secondary="orange"] { --theme-secondary: #fb923c; }
-:root[data-theme-secondary="green"] { --theme-secondary: #4ade80; }
-
-:root[data-theme-mode="light"][data-theme-primary="blue"] { --theme-primary: #1d4ed8; --theme-primary-strong: #1e40af; --theme-primary-light: #1e3a8a; --on-primary: #ffffff; }
-:root[data-theme-mode="light"][data-theme-primary="violet"] { --theme-primary: #6d28d9; --theme-primary-strong: #5b21b6; --theme-primary-light: #4c1d95; --on-primary: #ffffff; }
-:root[data-theme-mode="light"][data-theme-primary="pink"] { --theme-primary: #be185d; --theme-primary-strong: #9d174d; --theme-primary-light: #831843; --on-primary: #ffffff; }
-:root[data-theme-mode="light"][data-theme-primary="orange"] { --theme-primary: #c2410c; --theme-primary-strong: #9a3412; --theme-primary-light: #7c2d12; --on-primary: #ffffff; }
-:root[data-theme-mode="light"][data-theme-primary="green"] { --theme-primary: #15803d; --theme-primary-strong: #166534; --theme-primary-light: #14532d; --on-primary: #ffffff; }
 
 * {
   box-sizing: border-box;
@@ -340,7 +307,7 @@ select option {
   transition: transform var(--motion-base) ease, opacity var(--motion-fast) ease;
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .opp-action:not(:disabled):hover::after {
     transform: translateX(440%) skewX(-18deg);
     opacity: 1;
@@ -366,7 +333,7 @@ select option {
   transition: background-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease;
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .opp-interactive-surface:hover {
     background: linear-gradient(90deg, var(--surface-interactive-hover), transparent 68%);
   }
@@ -668,6 +635,8 @@ body > [data-radix-portal] > [data-state]:not([role="dialog"]) {
 .opp-auth-orbit--one { top: -19rem; right: -12rem; }
 .opp-auth-orbit--two { bottom: -22rem; left: -15rem; animation-delay: -8s; }
 
+.opp-auth-screen[data-motion-paused="true"] .opp-auth-orbit { animation-play-state: paused; }
+
 @keyframes opp-auth-card-in {
   from { opacity: 0; transform: translateY(14px) scale(.985); }
   to { opacity: 1; transform: translateY(0) scale(1); }
@@ -762,27 +731,6 @@ body > [data-radix-portal] > [data-state]:not([role="dialog"]) {
   color: #cbd5e1;
 }
 
-.reduce-motion *,
-.reduce-motion *::before,
-.reduce-motion *::after {
-  /* 无障碍降动效必须覆盖任意组件动画，这是全文件唯一保留强制级联的场景。 */
-  scroll-behavior: auto !important;
-  animation-duration: 0.01ms !important;
-  animation-iteration-count: 1 !important;
-  transition-duration: 0.01ms !important;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    scroll-behavior: auto !important;
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-  }
-}
-
 /* ===== 动效基元(2026-11 动画审计引入) =====
    所有 Radix 对话框共用一套 data-state 进退场:模态中心 scale+fade(模态豁免 origin 规则),
    遮罩淡入淡出;Radix Presence 会等 closed 动画播完再卸载,无需 AnimatePresence。
@@ -819,24 +767,6 @@ body > [data-radix-portal] > [data-state][data-state="closed"]:not([role="dialog
 
 @keyframes opp-fade-out {
   to { opacity: 0; }
-}
-
-/* 通知卡:进入 scale+fade;视口在离场态播放收缩退出(通知系统负责时机)。 */
-.opp-notification {
-  animation: opp-notification-in 200ms var(--ease-out) both;
-}
-
-.opp-notification-exit[data-leaving="true"] {
-  animation: opp-notification-out 150ms ease both;
-  pointer-events: none;
-}
-
-@keyframes opp-notification-in {
-  from { opacity: 0; scale: 0.97; }
-}
-
-@keyframes opp-notification-out {
-  to { opacity: 0; scale: 0.97; }
 }
 
 /* Tooltip 微入场(高频面,近乎无感档);origin 对准触发点,关闭即卸载不加退场。 */

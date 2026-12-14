@@ -25,7 +25,9 @@ import {
   isRateLimitError,
   markRowFailed,
   markRowSearching,
+  playlistSourceLabel,
   resolvePlaylistInput,
+  type PlaylistInputMode,
   type PlaylistRow,
 } from "./playlistImportModel";
 
@@ -85,9 +87,10 @@ async function runPool<T>(
   await Promise.all(runners);
 }
 
-export type PlaylistStopReason = "rate-limit" | "network";
+export type PlaylistStopReason = "rate-limit" | "network" | "manual";
 
 export interface PlaylistStartOptions {
+  inputMode?: PlaylistInputMode;
   /** 本次搜索使用的模式；`null` 表示不限制单模式（多模式写入时跨模式召回）。 */
   searchRuleset?: Ruleset | null;
   /** 可覆盖当前收录状态范围。 */
@@ -100,6 +103,7 @@ export function usePlaylistImport(ruleset: Ruleset) {
   const [rows, setRows] = useState<PlaylistRow[]>([]);
   const [phase, setPhase] = useState<PlaylistImportPhase>("idle");
   const [playlistName, setPlaylistName] = useState<string | null>(null);
+  const [sourceLabel, setSourceLabel] = useState<string | null>(null);
   const [declaredTotal, setDeclaredTotal] = useState<number | null>(null);
   const [unavailableCount, setUnavailableCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -301,9 +305,11 @@ export function usePlaylistImport(ruleset: Ruleset) {
 
   const start = useCallback(
     async (input: string, options?: PlaylistStartOptions) => {
-      const resolved = resolvePlaylistInput(input);
+      const resolved = resolvePlaylistInput(input, options?.inputMode);
       if (resolved.kind === "empty") {
-        setError("没解析出任何曲目。请粘贴歌单链接，或每行一首“歌名 - 歌手”。");
+        setError(options?.inputMode === "link"
+          ? "没有找到歌单链接。请粘贴公开歌单的分享链接，或切换到曲目列表。"
+          : "没解析出任何曲目。请每行填写一首“歌名 - 歌手”。");
         return;
       }
       const effectiveStatus = options?.statusScope ?? statusScope;
@@ -329,14 +335,17 @@ export function usePlaylistImport(ruleset: Ruleset) {
       setError(null);
       setRows([]);
       setPlaylistName(null);
+      setSourceLabel(null);
       setDeclaredTotal(null);
       setUnavailableCount(0);
       setPhase("loading");
 
       let entries: PlaylistEntry[];
-      if (resolved.kind === "playlist") {
+      if (resolved.kind !== "text") {
         try {
-          const playlist = await desktopApi.fetchNeteasePlaylist(resolved.playlistId);
+          const playlist = await (resolved.kind === "link"
+            ? desktopApi.fetchMusicPlaylist(resolved.link)
+            : desktopApi.fetchNeteasePlaylist(resolved.playlistId));
           if (token !== runRef.current) return;
           entries = entriesFromTracks(playlist.tracks);
           setPlaylistName(playlist.name || null);
@@ -358,6 +367,7 @@ export function usePlaylistImport(ruleset: Ruleset) {
       }
 
       const initial = createRows(entries);
+      setSourceLabel(playlistSourceLabel(resolved));
       setRows(initial);
       setPhase("searching");
       await searchAll(initial, token);
@@ -369,7 +379,7 @@ export function usePlaylistImport(ruleset: Ruleset) {
   const retryRow = useCallback(
     async (key: string) => {
       const row = rows.find((item) => item.key === key);
-      if (!row) return;
+      if (!row || row.status !== "failed" || stopRef.current) return;
       const token = runRef.current;
       setRows((current) => markRowSearching(current, key));
       await searchOne(row, token);
@@ -380,7 +390,8 @@ export function usePlaylistImport(ruleset: Ruleset) {
   /** 取消当前这一轮：迟到的结果会被令牌拦掉，已出的结果保留。 */
   const cancel = useCallback(() => {
     runRef.current += 1;
-    setPhase((current) => (current === "searching" || current === "loading" ? "done" : current));
+    setStopReason("manual");
+    setPhase("done");
     setRows((current) => current.map((row) => (row.status === "searching" ? { ...row, status: "pending" } : row)));
   }, []);
 
@@ -417,6 +428,7 @@ export function usePlaylistImport(ruleset: Ruleset) {
     setRows([]);
     setPhase("idle");
     setPlaylistName(null);
+    setSourceLabel(null);
     setDeclaredTotal(null);
     setUnavailableCount(0);
     setError(null);
@@ -427,6 +439,7 @@ export function usePlaylistImport(ruleset: Ruleset) {
     setRows,
     phase,
     playlistName,
+    sourceLabel,
     declaredTotal,
     unavailableCount,
     error,

@@ -1,7 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { BeatmapSearchHeading } from "../../shared/components/BeatmapSearchHeading";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
+import { useOppReducedMotion } from "../../shared/lib/motionPreference";
 import {
   ArrowLeft,
   ArrowRight,
@@ -40,6 +41,7 @@ import type {
 } from "../../shared/types/osu";
 import { BeatmapPreviewCard } from "../tools/cards/BeatmapPreviewCard";
 import { useOnlineStageArtwork } from "../online-beatmaps/useOnlineStageArtwork";
+import { useLocalBeatmapSets, useLocalLibraryIndex } from "../local-analysis/api";
 import type { RecommendationHistoryEntry } from "./recommendationHistory";
 import { SimilarityRadar } from "./SimilarityRadar";
 import { MmaPatternPanel } from "./MmaPatternPanel";
@@ -144,16 +146,14 @@ export function SimilaritySearch({
   const debounced = useDebouncedValue(value, 250);
   const isExplicit = explicitBeatmapId(debounced) !== null || beatmapsetId(debounced) !== null;
   const query = useMemo(() => localQuery(client, ruleset, debounced.trim(), offset), [client, debounced, offset, ruleset]);
-  const local = useQuery({
-    queryKey: ["similarity-local-search", query],
-    queryFn: () => desktopApi.queryLocalBeatmapSets(query),
-    enabled: open && !isExplicit && !localSetChoices && !setChoices,
-    placeholderData: (previous) => previous,
-  });
-  const items = local.data?.items ?? [];
+  const searchingLocal = open && !isExplicit && !localSetChoices && !setChoices;
+  const index = useLocalLibraryIndex(client, searchingLocal);
+  const local = useLocalBeatmapSets(query, searchingLocal && index.canRead);
+  const items = index.canRead ? local.data?.items ?? [] : [];
+  const indexError = index.restoreError ?? index.taskError ?? index.statusQuery.error?.message;
   const localDifficulties = localSetChoices?.difficulties.filter((item) => item.ruleset === ruleset) ?? [];
   const onlineDifficulties = (setChoices?.beatmaps ?? []).filter((item) => item.mode === ruleset).sort((a, b) => a.difficulty_rating - b.difficulty_rating);
-  const stale = value !== debounced || local.isFetching;
+  const stale = value !== debounced || local.isFetching || local.isPlaceholderData;
   const choiceCount = localSetChoices ? localDifficulties.length : setChoices ? onlineDifficulties.length : items.length;
   const active = Math.min(highlighted, Math.max(0, choiceCount - 1));
 
@@ -250,7 +250,10 @@ export function SimilaritySearch({
       </> : setChoices ? <>
         <header><button type="button" className="similarity-search-back" onClick={() => { setSetChoices(null); setHighlighted(0); }}><ChevronLeft />返回搜索</button><small>{setChoices.artist} · {setChoices.title}</small></header>
         {onlineDifficulties.map((item, index) => <button id={`${listId}-${index}`} key={item.id} role="option" aria-selected={active === index} type="button" onPointerMove={() => setHighlighted(index)} onClick={() => { setOpen(false); onChoose({ kind: "beatmap_id", value: String(item.id) }); }}><strong>{item.version}</strong><span>BID {item.id} · {item.difficulty_rating.toFixed(2)} ★</span></button>)}
-      </> : isExplicit ? <p>按 Enter 或点击“查询相似”解析该 ID / 链接。</p> : stale ? <p>正在搜索本地谱面集…</p> : items.length ? <>
+      </> : isExplicit ? <p>按 Enter 或点击“查询相似”解析该 ID / 链接。</p>
+        : !items.length && indexError ? <p role="alert">本地索引异常：{indexError}。可重新扫描，或输入 Beatmap ID、官方链接。</p>
+        : index.loading ? <p role="status">正在后台加载本地索引…</p>
+        : local.error ? null : stale ? <p>正在搜索本地谱面集…</p> : items.length ? <>
         <header><span>{local.data?.total ?? 0} 个本地谱面集</span><small>{client === "stable" ? "Stable" : "lazer"} · {ruleset}</small></header>
         {items.map((item, index) => <button
           id={`${listId}-${index}`}
@@ -293,7 +296,7 @@ export function SimilarityHome({
   onSearchValueChange?: (value: string) => void;
   status?: ReactNode;
 }) {
-  const reduced = useReducedMotion();
+  const reduced = useOppReducedMotion();
   // transform 走完整字符串形式:motion 12.x 的 x/y/scale 短语属性不经 GPU 加速。
   return <motion.section className="similarity-home" initial={{ opacity: 0, transform: reduced ? "translateY(0)" : "translateY(12px)" }} animate={{ opacity: 1, transform: "translateY(0)" }} transition={{ duration: reduced ? 0 : .28 }}>
     <BeatmapSearchHeading icon={<Layers3 />} title="OPP Similarity" description="搜索本地谱面，或粘贴 Beatmap ID / 官方链接，找到相似的下一首" />
@@ -342,7 +345,7 @@ export function SimilarityHistoryDialog({
 }
 
 export function SimilarityMessage({ message, tone = "error", onClose }: { message: string | null; tone?: "error" | "status"; onClose: () => void }) {
-  const reduced = useReducedMotion();
+  const reduced = useOppReducedMotion();
   const onCloseRef = useRef(onClose);
   useEffect(() => { onCloseRef.current = onClose; }, [onClose]);
   useEffect(() => {
@@ -375,7 +378,7 @@ function EvidenceRail({ source, result, cover, recommendation, details }: { sour
   const mania = source.ruleset === "mania";
   const sourcePattern = mania ? source.pattern_view : null;
   const resultPattern = result.ruleset === "mania" ? result.pattern_view : null;
-  return <motion.aside className="similarity-evidence-rail" layout initial={{ opacity: 0, transform: "translateX(-16px)" }} animate={{ opacity: 1, transform: "translateX(0)" }} transition={{ duration: .22 }}>
+  return <motion.aside className="similarity-evidence-rail" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: .16 }}>
     <div className="similarity-source-cover">{cover ? <img src={cover} alt="" /> : <div />}</div>
     <div className="similarity-source-copy">
       <div className="similarity-source-kicker"><span>{recommendation ? "本首推荐依据" : "参考谱面"}</span><small>{source.online_url && source.beatmap_id > 0 ? `BID ${source.beatmap_id}` : "本地谱面"}</small></div>
@@ -443,7 +446,7 @@ export function SimilarityStage({
   onHome: () => void;
   onDisplayed?: () => void;
 }) {
-  const reduced = useReducedMotion();
+  const reduced = useOppReducedMotion();
   const [visualPreview, setVisualPreview] = useState(false);
   const online = result.ruleset !== "mania" || Boolean(result.online_url);
   const reference = useBeatmapArtwork(source.ruleset !== "mania" || source.online_url ? source.beatmapset_id : null);
@@ -479,7 +482,7 @@ export function SimilarityStage({
       <EvidenceRail key={`${source.ruleset}:${source.beatmap_id}:${source.version}`} source={source} result={result} cover={referenceCover} recommendation={recommendation} details={details} />
       <main className="similarity-candidate-stage">
         <AnimatePresence mode="popLayout" initial={false}>
-          {emptyMessage ? <motion.div key="empty" className="similarity-stage-empty" initial={{ opacity: 0, transform: reduced ? "translateY(0)" : "translateY(10px)" }} animate={{ opacity: 1, transform: "translateY(0)" }} exit={{ opacity: 0 }} transition={{ duration: reduced ? 0 : .2 }}><span>0 / {total}</span><h2>没有符合条件的候选谱面</h2><p>{emptyMessage}</p></motion.div> : <motion.div key={resultAnimationKey} className="similarity-candidate-copy" initial={{ opacity: 0, transform: reduced ? "translateX(0)" : "translateX(22px)" }} animate={{ opacity: 1, transform: "translateX(0)" }} exit={{ opacity: 0, transform: reduced ? "translateX(0)" : "translateX(-18px)" }} transition={{ duration: reduced ? 0 : .22 }}>
+          {emptyMessage ? <motion.div key="empty" className="similarity-stage-empty" initial={{ opacity: 0, transform: reduced ? "translateY(0)" : "translateY(10px)" }} animate={{ opacity: 1, transform: "translateY(0)" }} exit={{ opacity: 0 }} transition={{ duration: reduced ? 0 : .2 }}><span>0 / {total}</span><h2>没有符合条件的候选谱面</h2><p>{emptyMessage}</p></motion.div> : <motion.div key={resultAnimationKey} className="similarity-candidate-copy" initial={{ opacity: 0, transform: reduced ? "translateX(0)" : "translateX(8px)" }} animate={{ opacity: 1, transform: "translateX(0)" }} exit={{ opacity: 0, transform: reduced ? "translateX(0)" : "translateX(-6px)" }} transition={{ duration: reduced ? 0 : .16 }}>
             <div className="similarity-candidate-meta"><span>{online ? `BID ${result.beatmap_id}` : "本地谱面"}</span><span>距离 {result.final_distance.toFixed(4)}</span>{completing ? <span><LoaderCircle className="animate-spin" />正在完善推荐</span> : null}</div>
             <p>{result.artist}</p>
             <h1>{result.title}</h1>

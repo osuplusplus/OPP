@@ -13,8 +13,8 @@ fn reference() -> TournamentPoolRef {
     }
 }
 
-fn selection(id: i32, mods: &str, position: u32) -> Value {
-    json!({ "beatmapId": id, "selectedMods": mods, "modPosition": position,
+fn selection(id: i32, group: &str, position: u32) -> Value {
+    json!({ "beatmapId": id, "modGroup": group, "modPosition": position, "modRawJson": [],
         "season": "s1", "category": "qualification", "approved": true, "padding": true,
         "selectedBy": "123", "comment": "<script>comment</script>", "isCustome": true, "isOrigin": false })
 }
@@ -89,24 +89,41 @@ fn inbox_survives_readiness_and_deduplicates_without_losing_newer_links() {
     assert!(inbox.receive(second).id > newer.id);
 }
 
-/// rino 解析只保留图池元数据，选图人名等可选字段缺失可接受，评语原样保留。
+/// 图位按组别与序号排序，实际 Mods 保留各自的设置与上游顺序。
 #[test]
-fn rino_keeps_only_pool_metadata_and_accepts_missing_names() {
-    let bytes = serde_json::to_vec(
-        &json!({"success": true, "data": [selection(10, "TB", 1), selection(11, "LZ", 2)]}),
-    )
+fn rino_v2_keeps_mods_separate_from_slot_groups() {
+    let mut mixed = selection(11, "LZ", 2);
+    mixed["modRawJson"] = json!([
+        {"acronym": "FR"},
+        {"acronym": "HD", "settings": {"only_fade_approach_circles": false}}
+    ]);
+    let mut single = selection(12, "LZ", 1);
+    single["modRawJson"] = json!([{"acronym": "BU"}]);
+    let bytes = serde_json::to_vec(&json!({"success": true, "data": [
+        selection(10, "TB", 1), mixed, selection(13, "NM", 2), single
+    ]}))
     .unwrap();
     let pool = rino::decode(&bytes, &reference()).unwrap();
-    assert_eq!(pool.entries[0].selection_type, "LZ");
-    assert_eq!(pool.entries[1].selection_type, "TB");
-    assert!(pool.entries[0].is_custom);
-    assert!(!pool.entries[0].is_original);
-    assert!(pool.entries[0].selected_by_name.is_none());
-    assert_eq!(pool.entries[0].comment, "<script>comment</script>");
-    assert!(pool.entries[0].beatmap.is_none());
+    let slots: Vec<_> = pool
+        .entries
+        .iter()
+        .map(|entry| (entry.selection_type.as_str(), entry.position))
+        .collect();
+    assert_eq!(slots, [("NM", 2), ("LZ", 1), ("LZ", 2), ("TB", 1)]);
+    let serialized = serde_json::to_value(&pool.entries).unwrap();
+    assert_eq!(serialized[0]["mods"], json!([]));
+    assert_eq!(serialized[1]["mods"], json!([{"acronym": "BU"}]));
+    assert_eq!(serialized[2]["mods"], mixed["modRawJson"]);
+    assert_eq!(serialized[3]["mods"], json!([]));
+    let entry = &pool.entries[2];
+    assert!(entry.is_custom);
+    assert!(!entry.is_original);
+    assert!(entry.selected_by_name.is_none());
+    assert_eq!(entry.comment, "<script>comment</script>");
+    assert!(entry.beatmap.is_none());
     let candidates = service::candidates(&pool);
-    assert_eq!(candidates[0].beatmap_id, Some(11));
-    assert_eq!(candidates[0].beatmapset_id, None);
+    assert_eq!(candidates[2].beatmap_id, Some(11));
+    assert_eq!(candidates[2].beatmapset_id, None);
 }
 
 /// 空图池可用；接口失败、非法谱面 ID 与阶段不符等情况均拒绝。
@@ -125,6 +142,10 @@ fn rino_accepts_empty_but_rejects_failures_invalid_ids_and_mismatched_stages() {
         ("category", json!("finals")),
         ("approved", json!(false)),
         ("padding", json!(false)),
+        ("modGroup", json!(" ")),
+        ("modPosition", json!(0)),
+        ("modRawJson", json!("[{\"acronym\":\"FR\"}]")),
+        ("modRawJson", json!([{"settings": {}}])),
     ] {
         let mut entry = selection(10, "NM", 1);
         entry[field] = value;

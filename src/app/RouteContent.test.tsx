@@ -1,8 +1,9 @@
 import { lazy } from "react";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Link, MemoryRouter, Outlet, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setAppReducedMotion } from "../shared/lib/motionPreference";
 import { RouteContent } from "./RouteContent";
 
 it("keeps navigation usable while a feature bundle is still loading", async () => {
@@ -70,4 +71,12 @@ it("respects either the application's or the OS's reduced-motion setting", async
   await user.click(screen.getByRole("link", { name: "下一页" }));
   expect(screen.getByText("第二页")).toBeInTheDocument();
   expect(animate).not.toHaveBeenCalled();
+});
+
+it("cancels an in-flight route transition when OPP enables reduced motion", () => {
+  const cancel = vi.fn();
+  animate.mockReturnValueOnce({ cancel });
+  renderRoutedInputs();
+  act(() => setAppReducedMotion(true));
+  expect(cancel).toHaveBeenCalledOnce();
 });

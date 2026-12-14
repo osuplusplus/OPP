@@ -9,7 +9,6 @@ import {
   extractTitleSearchParts,
   matchScore,
   normalizeSongText,
-  parsePlaylistId,
   parsePlaylistText,
   pickBestCandidate,
   rankCandidates,
@@ -52,39 +51,6 @@ describe("playlist text parsing", () => {
     const entries = parsePlaylistText("RPG\tYooh\nSolo Title\n");
     expect(entries[0].artist).toBe("Yooh");
     expect(entries[1]).toMatchObject({ title: "Solo Title", artist: "" });
-  });
-});
-
-describe("playlist id parsing", () => {
-  it("reads the id from the common link shapes", () => {
-    expect(parsePlaylistId("https://music.163.com/playlist?id=8671635818")).toBe(
-      "8671635818",
-    );
-    expect(
-      parsePlaylistId("https://music.163.com/#/playlist?id=8671635818"),
-    ).toBe("8671635818");
-    expect(parsePlaylistId("https://music.163.com/playlist/8671635818")).toBe(
-      "8671635818",
-    );
-    expect(
-      parsePlaylistId("https://y.music.163.com/m/playlist?id=8671635818&userid=1"),
-    ).toBe("8671635818");
-  });
-
-  it("reads the id out of a share message without picking up userid", () => {
-    const share =
-      "分享Crab_time的歌单《OSU! World Cup 定制Tiebreaker》: https://music.163.com/playlist?id=8671635818&userid=1812035726 (来自@网易云音乐)";
-    expect(parsePlaylistId(share)).toBe("8671635818");
-  });
-
-  it("accepts a bare numeric id", () => {
-    expect(parsePlaylistId("  8671635818  ")).toBe("8671635818");
-  });
-
-  it("returns null for plain playlist text so callers fall back to text mode", () => {
-    expect(parsePlaylistId("of Ambrosia - Frums")).toBeNull();
-    expect(parsePlaylistId("https://music.163.com/")).toBeNull();
-    expect(parsePlaylistId("")).toBeNull();
   });
 });
 

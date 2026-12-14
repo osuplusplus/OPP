@@ -6,7 +6,6 @@ import type {
 import {
   dedupeBeatmapsets,
   matchesStatusScope,
-  parsePlaylistId,
   parsePlaylistText,
   pickBestCandidate,
   rankCandidates,
@@ -104,17 +103,46 @@ export interface PlaylistRow {
   manual: boolean;
 }
 
-/** 输入框内容解析结果。链接与文本共用同一个入口，识别出链接就优先当歌单 ID。 */
+export type PlaylistInputMode = "link" | "text";
+
 export type ResolvedPlaylistInput =
-  | { kind: "playlist"; playlistId: string }
+  | { kind: "link"; link: string }
+  | { kind: "netease-id"; playlistId: string }
   | { kind: "text"; entries: PlaylistEntry[] }
   | { kind: "empty" };
 
-export function resolvePlaylistInput(input: string): ResolvedPlaylistInput {
-  const playlistId = parsePlaylistId(input);
-  if (playlistId) return { kind: "playlist", playlistId };
+export function resolvePlaylistInput(input: string, mode?: PlaylistInputMode): ResolvedPlaylistInput {
+  if (mode === "text") return resolvePlaylistText(input);
+  const value = input.trim();
+  if (/^\d{4,}$/.test(value)) return { kind: "netease-id", playlistId: value };
+  // 兼容之前可直接粘贴的网易云相对歌单地址。
+  if (/^(?:\/?#)?\/?(?:m\/)?playlist[/?]/i.test(value) && !/\s/.test(value)) {
+    return { kind: "link", link: `https://music.163.com/${value.replace(/^\//, "")}` };
+  }
+  // 提取分享文案中的地址。来源和歌单路径由后端校验。
+  const url = value.match(/https?:\/\/[^\s<>"'“”‘’《》【】（）。，、；！？]+/i)?.[0];
+  if (url) return { kind: "link", link: url.replace(/[)\],.!;]+$/, "") };
+
+  const schemeless = value.match(/(?<![\w.@/-])(?:(?:[my]\.)?music\.163\.com|163cn\.tv|(?:(?:i2?|c6?)\.)?y\.qq\.com|music\.apple\.com)\/[^\s<>"'“”‘’《》【】（）。，、；！？]+/i)?.[0];
+  if (schemeless) return { kind: "link", link: `https://${schemeless.replace(/[)\],.!;]+$/, "")}` };
+
+  return mode === "link" ? { kind: "empty" } : resolvePlaylistText(input);
+}
+
+function resolvePlaylistText(input: string): ResolvedPlaylistInput {
   const entries = parsePlaylistText(input);
   return entries.length ? { kind: "text", entries } : { kind: "empty" };
+}
+
+/** 仅根据域名提示来源，歌单路径、短链和访问权限由后端校验。 */
+export function playlistSourceLabel(source: ResolvedPlaylistInput): string | null {
+  if (source.kind === "text") return "粘贴的曲目列表";
+  if (source.kind === "netease-id") return "网易云音乐";
+  if (source.kind !== "link") return null;
+  const host = URL.canParse(source.link) ? new URL(source.link).hostname : "";
+  if (["music.163.com", "y.music.163.com", "m.music.163.com", "163cn.tv"].includes(host)) return "网易云音乐";
+  if (["y.qq.com", "i.y.qq.com", "i2.y.qq.com", "c.y.qq.com", "c6.y.qq.com"].includes(host)) return "QQ 音乐";
+  return host === "music.apple.com" ? "Apple Music" : null;
 }
 
 /** 歌单曲目转换为复核条目。行号即歌单里的顺序，并透传后端解析的曲名与歌手别名。 */
@@ -341,6 +369,19 @@ export interface StarRange {
 
 /** 不筛选时的区间。osu! 的星级上限不会超过 10。 */
 export const FULL_STAR_RANGE: StarRange = { min: 0, max: 10 };
+
+export const STAR_PRESETS: Array<StarRange & { label: string }> = [
+  { label: "全部", min: 0, max: 10 },
+  { label: "4★以上", min: 4, max: 10 },
+  { label: "4–6★", min: 4, max: 6 },
+  { label: "5–7★", min: 5, max: 7 },
+  { label: "6★以上", min: 6, max: 10 },
+];
+
+export function clampStar(value: number): number {
+  const bounded = Math.min(FULL_STAR_RANGE.max, Math.max(FULL_STAR_RANGE.min, value));
+  return Math.round(bounded * 100) / 100;
+}
 
 /**
  * 收录难度时给用户的两种方案。

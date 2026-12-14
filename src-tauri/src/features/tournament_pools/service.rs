@@ -200,6 +200,7 @@ pub(super) fn save(
                 metadata: entry.beatmap.as_ref().map(|b| b.metadata.clone()),
                 beatmap_id: entry.beatmap_id,
                 label: format!("{}{}", entry.selection_type, entry.position),
+                mods: entry.mods.clone(),
                 selected_by: entry
                     .selected_by_name
                     .clone()

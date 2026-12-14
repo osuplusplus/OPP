@@ -1,6 +1,7 @@
 /* eslint-disable react-refresh/only-export-components */
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useContext, useRef, useState, type ReactNode } from "react";
 import { useMode } from "../../app/ModeContext";
+import { ALL_DIFFICULTIES, type DifficultyScope, type PlaylistInputMode } from "./playlistImportModel";
 import { usePlaylistImport } from "./usePlaylistImport";
 
 /**
@@ -13,20 +14,41 @@ import { usePlaylistImport } from "./usePlaylistImport";
  * 没有 Provider 时（单元测试、独立使用），`PlaylistImportPage` 退回本地状态，
  * 行为与旧版一致：离开即全新会话。
  */
-export interface PlaylistImportSession {
-  input: string;
-  setInput: (value: string) => void;
-  importer: ReturnType<typeof usePlaylistImport>;
+interface CollectionDraft {
+  folderChoice: string | null;
+  newFolderName: string | null;
+  autoDownload: boolean;
+  createdFolder: { id: string; name: string } | null;
+  submitting: boolean;
+  error: string | null;
 }
+
+export function usePlaylistImportSessionState() {
+  const { ruleset } = useMode();
+  const [inputMode, setInputMode] = useState<PlaylistInputMode>("link");
+  const [inputs, setInputs] = useState({ link: "", text: "" });
+  const [scope, setScope] = useState<DifficultyScope>(ALL_DIFFICULTIES);
+  const [writeDraft, setWriteDraft] = useState<CollectionDraft>({
+    folderChoice: null,
+    newFolderName: null,
+    autoDownload: false,
+    createdFolder: null,
+    submitting: false,
+    error: null,
+  });
+  const writeLockRef = useRef(false);
+  const importer = usePlaylistImport(ruleset);
+  return { inputMode, setInputMode, inputs, setInputs, scope, setScope, writeDraft, setWriteDraft, writeLockRef, importer };
+}
+
+export type PlaylistImportSession = ReturnType<typeof usePlaylistImportSessionState>;
 
 const PlaylistImportContext = createContext<PlaylistImportSession | null>(null);
 
 export function PlaylistImportProvider({ children }: { children: ReactNode }) {
-  const { ruleset } = useMode();
-  const [input, setInput] = useState("");
-  const importer = usePlaylistImport(ruleset);
+  const session = usePlaylistImportSessionState();
   return (
-    <PlaylistImportContext.Provider value={{ input, setInput, importer }}>
+    <PlaylistImportContext.Provider value={session}>
       {children}
     </PlaylistImportContext.Provider>
   );

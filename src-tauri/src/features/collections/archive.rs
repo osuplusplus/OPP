@@ -1,12 +1,13 @@
 //! 从 .zip/.osz 压缩包导入收藏夹：遍历包内 .osu 文件解析元数据，
 //! 生成候选条目并创建一个新的 OPP 收藏夹。
-use std::{fs, io::Read, path::Path};
+use std::{fs, path::Path};
 
 use md5::{Digest, Md5};
 use tauri::State;
 use zip::ZipArchive;
 
 use super::{CollectionCandidate, CollectionFolder};
+use crate::tools::archive_guard::read_limited;
 use crate::{
     error::{CommandError, CommandResult},
     state::AppState,
@@ -16,6 +17,64 @@ use crate::{
 const MAX_ARCHIVE_ENTRIES: usize = 5_000;
 const MAX_OSU_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_TOTAL_OSU_BYTES: u64 = 64 * 1024 * 1024;
+
+/// 导入限额参数；生产路径用上方常量，测试可注入小限额验证实际字节记账。
+#[derive(Clone, Copy)]
+struct ArchiveImportLimits {
+    max_entries: usize,
+    max_osu_bytes: u64,
+    max_total_bytes: u64,
+}
+
+/// 遍历压缩包内 `.osu` 文件生成候选条目。
+///
+/// 单文件与累计预算按**实际读取字节**记账：中央目录声明的 `size` 可以
+/// 造假（声明的比实际数据流小），读取按 `read_limited` 截断并复核长度，
+/// `Vec` 也不再按声明大小预分配内存。
+fn read_osu_candidates<R: std::io::Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    limits: ArchiveImportLimits,
+) -> CommandResult<Vec<CollectionCandidate>> {
+    if archive.len() > limits.max_entries {
+        return Err(CommandError::new(
+            "BEATMAP_ARCHIVE_TOO_LARGE",
+            "压缩包条目过多",
+        ));
+    }
+    let mut candidates = Vec::new();
+    let mut total_bytes = 0_u64;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|error| {
+            CommandError::new(
+                "INVALID_BEATMAP_ARCHIVE",
+                format!("读取压缩包失败：{error}"),
+            )
+        })?;
+        if !entry.name().to_ascii_lowercase().ends_with(".osu") || entry.is_dir() {
+            continue;
+        }
+        let bytes = read_limited(&mut entry, limits.max_osu_bytes).map_err(|error| {
+            CommandError::new(
+                "BEATMAP_ARCHIVE_READ_FAILED",
+                format!("读取谱面文件失败：{error}"),
+            )
+        })?;
+        let actual = bytes.len() as u64;
+        if actual > limits.max_osu_bytes
+            || total_bytes.saturating_add(actual) > limits.max_total_bytes
+        {
+            return Err(CommandError::new(
+                "BEATMAP_ARCHIVE_TOO_LARGE",
+                "压缩包内谱面文件过大",
+            ));
+        }
+        total_bytes += actual;
+        if let Some(candidate) = parse_osu_candidate(&bytes) {
+            candidates.push(candidate);
+        }
+    }
+    Ok(candidates)
+}
 
 #[tauri::command]
 pub async fn import_collection_archive(
@@ -47,45 +106,14 @@ pub async fn import_collection_archive(
                 format!("压缩包格式无效：{error}"),
             )
         })?;
-        if archive.len() > MAX_ARCHIVE_ENTRIES {
-            return Err(CommandError::new(
-                "BEATMAP_ARCHIVE_TOO_LARGE",
-                "压缩包条目过多",
-            ));
-        }
-
-        let mut candidates = Vec::new();
-        let mut total_bytes = 0_u64;
-        for index in 0..archive.len() {
-            let mut entry = archive.by_index(index).map_err(|error| {
-                CommandError::new(
-                    "INVALID_BEATMAP_ARCHIVE",
-                    format!("读取压缩包失败：{error}"),
-                )
-            })?;
-            if !entry.name().to_ascii_lowercase().ends_with(".osu") || entry.is_dir() {
-                continue;
-            }
-            if entry.size() > MAX_OSU_BYTES
-                || total_bytes.saturating_add(entry.size()) > MAX_TOTAL_OSU_BYTES
-            {
-                return Err(CommandError::new(
-                    "BEATMAP_ARCHIVE_TOO_LARGE",
-                    "压缩包内谱面文件过大",
-                ));
-            }
-            total_bytes += entry.size();
-            let mut bytes = Vec::with_capacity(entry.size() as usize);
-            entry.read_to_end(&mut bytes).map_err(|error| {
-                CommandError::new(
-                    "BEATMAP_ARCHIVE_READ_FAILED",
-                    format!("读取谱面文件失败：{error}"),
-                )
-            })?;
-            if let Some(candidate) = parse_osu_candidate(&bytes) {
-                candidates.push(candidate);
-            }
-        }
+        let candidates = read_osu_candidates(
+            &mut archive,
+            ArchiveImportLimits {
+                max_entries: MAX_ARCHIVE_ENTRIES,
+                max_osu_bytes: MAX_OSU_BYTES,
+                max_total_bytes: MAX_TOTAL_OSU_BYTES,
+            },
+        )?;
         if candidates.is_empty() {
             return Err(CommandError::new(
                 "EMPTY_BEATMAP_ARCHIVE",
@@ -195,7 +223,33 @@ fn decode_osu(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_osu_candidate;
+    use super::*;
+    use std::io::Write as _;
+    use zip::write::SimpleFileOptions;
+
+    fn osu_payload(id: u32) -> Vec<u8> {
+        format!(
+            "osu file format v14\n[General]\nMode:0\n[Metadata]\nTitle:Song\nArtist:Artist\nCreator:Mapper\nVersion:Insane\nBeatmapID:{id}\nBeatmapSetID:34\n"
+        )
+        .into_bytes()
+    }
+
+    fn build_zip(entries: &[(&str, &[u8])]) -> std::io::Cursor<Vec<u8>> {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, bytes) in entries {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap()
+    }
+
+    fn small_limits(max_osu: u64, max_total: u64) -> ArchiveImportLimits {
+        ArchiveImportLimits {
+            max_entries: 100,
+            max_osu_bytes: max_osu,
+            max_total_bytes: max_total,
+        }
+    }
 
     #[test]
     fn parses_archive_beatmap_metadata() {
@@ -204,5 +258,67 @@ mod tests {
         assert_eq!(candidate.beatmapset_id, Some(34));
         assert_eq!(candidate.ruleset.as_deref(), Some("mania"));
         assert_eq!(candidate.difficulty_name, "Insane");
+    }
+
+    #[test]
+    fn reads_normal_archive_within_limits() {
+        let payload = osu_payload(1);
+        let mut zip = ZipArchive::new(build_zip(&[
+            ("a.osu", &payload),
+            ("audio.mp3", b"id3"),
+            ("b.osu", &payload),
+        ]))
+        .unwrap();
+        let candidates =
+            read_osu_candidates(&mut zip, small_limits(1024, 4096)).expect("candidates");
+        assert_eq!(candidates.len(), 2);
+        assert!(
+            candidates
+                .iter()
+                .all(|entry| entry.beatmapset_id == Some(34))
+        );
+    }
+
+    #[test]
+    fn rejects_entries_over_per_file_actual_budget() {
+        let payload = osu_payload(1);
+        let mut zip = ZipArchive::new(build_zip(&[("a.osu", &payload)])).unwrap();
+        let error = read_osu_candidates(&mut zip, small_limits(16, 4096))
+            .expect_err("entry over per-file budget");
+        assert_eq!(error.code, "BEATMAP_ARCHIVE_TOO_LARGE");
+    }
+
+    // 累计预算按实际读取字节记账：两个小文件各自合法，合计超出总预算即拒绝。
+    #[test]
+    fn rejects_when_actual_cumulative_budget_is_exceeded() {
+        let payload = osu_payload(1);
+        let per_entry = payload.len() as u64;
+        let mut zip =
+            ZipArchive::new(build_zip(&[("a.osu", &payload), ("b.osu", &payload)])).unwrap();
+        // 总预算只够一个条目：第二个条目按实际字节累计后超限。
+        let error = read_osu_candidates(&mut zip, small_limits(1024, per_entry))
+            .expect_err("cumulative budget exceeded");
+        assert_eq!(error.code, "BEATMAP_ARCHIVE_TOO_LARGE");
+
+        // 总预算刚好覆盖两个条目时放行。
+        let mut zip =
+            ZipArchive::new(build_zip(&[("a.osu", &payload), ("b.osu", &payload)])).unwrap();
+        let candidates =
+            read_osu_candidates(&mut zip, small_limits(1024, per_entry * 2)).expect("within");
+        assert_eq!(candidates.len(), 2);
+    }
+
+    #[test]
+    fn rejects_archives_over_entry_count() {
+        let payload = osu_payload(1);
+        let mut zip =
+            ZipArchive::new(build_zip(&[("a.osu", &payload), ("b.osu", &payload)])).unwrap();
+        let limits = ArchiveImportLimits {
+            max_entries: 1,
+            max_osu_bytes: 1024,
+            max_total_bytes: 4096,
+        };
+        let error = read_osu_candidates(&mut zip, limits).expect_err("too many entries");
+        assert_eq!(error.code, "BEATMAP_ARCHIVE_TOO_LARGE");
     }
 }

@@ -1,11 +1,12 @@
 import { useReplayRenderEvents } from "../features/local-media/renderEvents";
 import { visiblePoll } from "../shared/lib/visiblePoll";
 import { RouteContent } from "./RouteContent";
+import { prefersReducedMotion } from "../shared/lib/motionPreference";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ArrowUp, Play, Settings2 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
-import type { AppSettings, CommandError, NewReplaysDetected, Ruleset } from "../shared/types/osu";
+import type { AppSettings, AuthStatus, CommandError, NewReplaysDetected, Ruleset } from "../shared/types/osu";
 import { authQueryKey } from "../features/auth/api";
 import { useOwnProfile } from "../features/profile/api";
 import { useMode } from "./ModeContext";
@@ -32,7 +33,6 @@ import {
 import { START_ONBOARDING_EVENT, START_PAGE_ONBOARDING_EVENT } from "../shared/lib/onboardingEvents";
 import { UpdateCenter } from "../features/updates/UpdateCenter";
 
-const validRulesets: Ruleset[] = ["osu", "taiko", "fruits", "mania"];
 
 export function GameCompletionOverlay({ session, discovery, settings, onClose, onNavigate }: { session: GameSessionSummary | null; discovery: NewReplaysDetected | null; settings: AppSettings | undefined; onClose: () => void; onNavigate: (path: string) => void }) {
   const [selected, setSelected] = useState<string[]>(() => settings?.auto_export_new_replays_with_danser
@@ -83,15 +83,15 @@ function TosuLaunchPrompt({ settings, onClose }: { settings: AppSettings; onClos
 
 export function AppShell() {
   useReplayRenderEvents();
-  const { ruleset, setRuleset, hasRulesetPreference } = useMode();
+  const { ruleset, resolveStartupRuleset } = useMode();
   const profileQuery = useOwnProfile(ruleset);
   const settingsQuery = useSettings();
   const location = useLocation();
   const navigate = useNavigate();
-  const initializedMode = useRef(hasRulesetPreference);
   const onboardingChecked = useRef(false);
   const checkedPageGuides = useRef(new Set<string>());
   const queryClient = useQueryClient();
+  const authUserId = queryClient.getQueryData<AuthStatus>(authQueryKey)?.user_id;
   const [showBackToTop, setShowBackToTop] = useState(false);
   const [completedSession, setCompletedSession] = useState<GameSessionSummary | null>(null);
   const [newReplays, setNewReplays] = useState<NewReplaysDetected | null>(null);
@@ -217,16 +217,13 @@ export function AppShell() {
   }, []);
 
   useEffect(() => {
-    const defaultMode = profileQuery.data?.data.playmode;
-    if (
-      !initializedMode.current &&
-      defaultMode &&
-      validRulesets.includes(defaultMode)
-    ) {
-      initializedMode.current = true;
-      setRuleset(defaultMode);
+    const profile = profileQuery.data?.data;
+    if (profile && (authUserId == null || profile.id === authUserId)) {
+      resolveStartupRuleset(profile.playmode);
+    } else if (profileQuery.isError || (profile && !profileQuery.isFetching)) {
+      resolveStartupRuleset();
     }
-  }, [profileQuery.data, setRuleset]);
+  }, [authUserId, profileQuery.data, profileQuery.isError, profileQuery.isFetching, resolveStartupRuleset]);
 
   useEffect(() => {
     const error = profileQuery.error as CommandError | null;
@@ -244,11 +241,12 @@ export function AppShell() {
         跳到主要内容
       </a>
       <Sidebar
+        hiddenFeatures={settingsQuery.data?.hidden_sidebar_features}
         loading={profileQuery.isLoading}
         profile={profileQuery.data?.data}
       />
       <main className="ml-[var(--sidebar-width)] min-h-screen pt-[var(--titlebar-height)]" id="main-content" tabIndex={-1}>
-        <div className="relative min-h-[calc(100vh-var(--titlebar-height))] overflow-x-auto">
+        <div className={`relative min-h-[calc(100vh-var(--titlebar-height))] ${location.pathname === "/playlist-import" ? "overflow-x-clip" : "overflow-x-auto"}`}>
         <div className={["/local/maps", "/online/beatmaps", "/online/similar", "/collections", "/local/media/render"].includes(location.pathname) ? "theme-content-frame local-stage-frame relative" : "theme-content-frame relative mx-auto max-w-[var(--content-width)] p-7 xl:p-9"} data-page-guide-content="true">
             <RouteContent />
           </div>
@@ -258,7 +256,7 @@ export function AppShell() {
         <button
           aria-label="回到顶部"
           className="fixed bottom-24 right-7 z-[70] grid size-11 place-items-center rounded-lg border border-white/10 bg-[var(--surface-panel)] text-[var(--theme-primary)] shadow-xl transition-colors hover:border-[var(--theme-primary-soft)] hover:bg-[var(--theme-primary-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-primary)]"
-          onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+          onClick={() => window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? "auto" : "smooth" })}
           type="button"
         >
           <ArrowUp className="size-5" />

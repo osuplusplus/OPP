@@ -38,11 +38,18 @@ function beatmapset(
 const song = entry("Duplicity Shade", "Sennzai / HyuN", 12);
 
 describe("resolvePlaylistInput", () => {
-  it("treats a playlist link as an id instead of text", () => {
-    expect(resolvePlaylistInput("https://music.163.com/playlist?id=8671635818")).toEqual({
-      kind: "playlist",
-      playlistId: "8671635818",
-    });
+  it.each([
+    ["分享Crab_time的歌单《OWC》： https://music.163.com/playlist?id=8671635818&userid=1812035726 (来自@网易云音乐)", "https://music.163.com/playlist?id=8671635818&userid=1812035726"],
+    ["分享歌单：https://c6.y.qq.com/base/fcgi-bin/u?__=sd2eNDjTg9Zm（来自QQ音乐）", "https://c6.y.qq.com/base/fcgi-bin/u?__=sd2eNDjTg9Zm"],
+    ["music.apple.com/cn/playlist/pl.u-2aoq8ZzHGl3AYpy", "https://music.apple.com/cn/playlist/pl.u-2aoq8ZzHGl3AYpy"],
+    ["#/playlist?id=8671635818", "https://music.163.com/#/playlist?id=8671635818"],
+    ["https://example.com/playlist/12345678", "https://example.com/playlist/12345678"],
+  ])("sends a share link to backend source validation (%s)", (input, link) => {
+    expect(resolvePlaylistInput(input)).toEqual({ kind: "link", link });
+  });
+
+  it("keeps numeric playlist ids on the NetEase entry point", () => {
+    expect(resolvePlaylistInput(" 8671635818 ")).toEqual({ kind: "netease-id", playlistId: "8671635818" });
   });
 
   it("falls back to line parsing when the input is not a link", () => {

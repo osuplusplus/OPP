@@ -2,6 +2,7 @@ import { useState } from "react";
 import { LoaderCircle, Pause, Play } from "lucide-react";
 import type { OsuClient } from "../../shared/types/osu";
 import { musicApi, musicError, musicTime, useMusicState } from "../music-player/api";
+import { MusicSlider } from "../music-player/MusicPlayback";
 
 export function LocalAudioPreview({ client, resourceId }: { client: OsuClient; resourceId: string; volume: number }) {
   const state = useMusicState();
@@ -18,7 +19,21 @@ export function LocalAudioPreview({ client, resourceId }: { client: OsuClient; r
   };
   return <div className="local-stage-audio">
     <button className="local-stage-button" type="button" aria-label={playing ? "暂停试听" : "试听本地音频"} title="使用本地播放器试听" disabled={loading} onClick={() => void toggle()}>{loading ? <LoaderCircle className="animate-spin" /> : playing ? <Pause /> : <Play />}</button>
-    {selected && state.duration > 0 && <div className="local-stage-audio-progress"><input aria-label="试听进度" type="range" min={0} max={state.duration} step={.5} value={Math.min(state.position,state.duration)} onChange={(event) => void musicApi.control({ action: "seek", seconds: Number(event.target.value) }).catch((e) => setError(musicError(e)))} /><span>{musicTime(state.position)} / {musicTime(state.duration)}</span></div>}
+    {selected && state.duration > 0 && (
+      <div className="local-stage-audio-progress">
+        <MusicSlider
+          label="试听进度"
+          className=""
+          value={state.position}
+          max={state.duration}
+          step={.5}
+          format={musicTime}
+          onCommit={(seconds) => musicApi.control({ action: "seek", seconds })}
+          onError={setError}
+        />
+        <span>{musicTime(state.position)} / {musicTime(state.duration)}</span>
+      </div>
+    )}
     {error && <span className="local-stage-error" role="alert">{error}</span>}
   </div>;
 }

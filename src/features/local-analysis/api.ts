@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { observeLocalIndex } from "./indexCache";
+import { markStartup } from "../../shared/lib/performance";
 import { keepPreviousData, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { desktopApi } from "../../shared/lib/tauri";
 import type {
@@ -50,9 +51,18 @@ export function useLocalIndexStatus(enabled = true) {
     enabled,
     refetchOnWindowFocus: true,
     refetchIntervalInBackground: false,
-    queryFn: desktopApi.getLocalIndexStatus,
+    networkMode: "always",
+    queryFn: async () => {
+      const status = await desktopApi.getLocalIndexStatus();
+      if (status.phase !== "loading") {
+        const failedClient = Object.values(status.clients ?? {}).some((client) => client?.restore_error);
+        markStartup("local_index_restore_settled", status.phase === "error" ? "error" : failedClient ? "partial" : "ready");
+      }
+      return status;
+    },
     refetchInterval: (query) => {
       const status = query.state.data;
+      if (query.state.status === "error") return 5000;
       if (!status || status.phase === "loading") return 1000;
       const watching = Object.values(status.clients ?? {}).some((client) =>
         client?.phase === "pending" || client?.phase === "scanning",
@@ -62,6 +72,23 @@ export function useLocalIndexStatus(enabled = true) {
   });
   useEffect(() => { if (result.data) observeLocalIndex(queryClient, result.data); }, [queryClient, result.data]);
   return result;
+}
+
+export function useLocalLibraryIndex(client: OsuClient, enabled = true) {
+  const statusQuery = useLocalIndexStatus(enabled);
+  const status = statusQuery.data;
+  const clientStatus = status?.clients?.[client];
+  const restoreError = clientStatus?.restore_error || null;
+  const taskError = status?.phase === "error" ? status.error ?? "本地索引恢复任务失败" : null;
+  const hasIndex = Boolean(clientStatus?.last_scan_at);
+  return {
+    statusQuery,
+    clientStatus,
+    restoreError,
+    taskError,
+    loading: !statusQuery.error && (!status || status.phase === "loading"),
+    canRead: (status?.phase === "ready" && !restoreError) || (hasIndex && (status?.phase === "ready" || status?.phase === "error")),
+  };
 }
 
 export function useLocalBeatmapPresence(ids: number[], client: OsuClient | null, enabled: boolean) {
@@ -83,14 +110,15 @@ export function useLocalBeatmapPresence(ids: number[], client: OsuClient | null,
   });
 }
 
-export function useLocalSummary(client: OsuClient) {
-  const indexStatus = useLocalIndexStatus();
-  return useQuery({
+export function useLocalLibrarySummary(client: OsuClient) {
+  const index = useLocalLibraryIndex(client);
+  const summaryQuery = useQuery({
     queryKey: localSummaryKey(client),
     queryFn: () => desktopApi.getLocalSummary(client),
-    enabled: indexStatus.data?.phase === "ready",
+    enabled: index.canRead,
     staleTime: 30_000,
   });
+  return { ...index, summaryQuery };
 }
 
 export function useLocalBeatmapSets(query: BeatmapQuery, enabled: boolean) {

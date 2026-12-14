@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
   getLocalSkinPreview: vi.fn(),
   getLocalSkinAsset: vi.fn(),
   onLocalScanProgress: vi.fn(async () => () => undefined),
+  scanLocalSource: vi.fn(),
   musicResourceId: vi.fn(),
   musicAvailable: vi.fn(),
   musicLocation: vi.fn(),
@@ -46,7 +47,6 @@ vi.mock("../../shared/lib/tauri", () => ({
     chooseLocalDirectory: vi.fn(),
     setLocalSource: vi.fn(),
     resetLocalSource: vi.fn(),
-    scanLocalSource: vi.fn(),
     cancelLocalScan: vi.fn(),
     getLocalBeatmapDetail: vi.fn(),
     getLocalBeatmapBackground: vi.fn(),
@@ -150,6 +150,34 @@ describe("LocalAnalysisPage", () => {
 
     expect(await screen.findByText("还没有本地索引")).toBeInTheDocument();
     expect(screen.getAllByText(/扫描/).length).toBeGreaterThan(0);
+  });
+
+  it("shows a client restore error while the healthy client remains queryable", async () => {
+    const failed = { phase: "idle", restore_error: "Stable 快照校验失败", last_scan_at: null, last_change_at: null, pending_changes: 0, added: 0, modified: 0, removed: 0, reused: 0 };
+    mocks.getLocalIndexStatus.mockResolvedValue({ phase: "ready", error: null, clients: { stable: failed } } satisfies LocalIndexLoadStatus);
+    mocks.getLocalSummary.mockImplementation(async (client) => client === "lazer" ? summary(client) : null);
+    renderPage();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Stable 快照校验失败");
+    expect(screen.queryByText("还没有本地索引")).not.toBeInTheDocument();
+    expect(mocks.getLocalSummary).not.toHaveBeenCalledWith("stable");
+    await userEvent.click(screen.getByRole("tab", { name: "Lazer" }));
+    await waitFor(() => expect(mocks.getLocalSummary).toHaveBeenCalledWith("lazer"));
+    expect(screen.queryByText(/Stable 快照校验失败/)).not.toBeInTheDocument();
+  });
+
+  it("offers a rescan after task failure and reads the repaired client", async () => {
+    mocks.getLocalIndexStatus.mockResolvedValue({ phase: "error", error: "后台任务失败" } satisfies LocalIndexLoadStatus);
+    mocks.getLocalSummary.mockResolvedValue(summary("stable"));
+    mocks.scanLocalSource.mockImplementation(async () => {
+      mocks.getLocalIndexStatus.mockResolvedValue({ phase: "ready", error: null } satisfies LocalIndexLoadStatus);
+      return summary("stable");
+    });
+    renderPage();
+    expect(await screen.findByRole("alert")).toHaveTextContent("后台任务失败");
+    await userEvent.click(await screen.findByRole("button", { name: "重新扫描当前客户端" }));
+    expect(mocks.scanLocalSource).toHaveBeenCalledWith("stable", true);
+    await waitFor(() => expect(mocks.getLocalSummary).toHaveBeenCalledWith("stable"));
+    expect(screen.queryByText("还没有本地索引")).not.toBeInTheDocument();
   });
 
   it("prioritizes an exact collection difficulty over the saved client and playing song", async () => {

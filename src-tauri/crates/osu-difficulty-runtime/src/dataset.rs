@@ -303,6 +303,23 @@ impl Dataset {
         target: &QueryTarget,
         options: &QueryOptions,
     ) -> Result<QueryResponse, RuntimeError> {
+        self.query_filtered(target, options, false)
+    }
+
+    pub fn query_public(
+        &self,
+        target: &QueryTarget,
+        options: &QueryOptions,
+    ) -> Result<Vec<QueryResult>, RuntimeError> {
+        Ok(self.query_filtered(target, options, true)?.results)
+    }
+
+    fn query_filtered(
+        &self,
+        target: &QueryTarget,
+        options: &QueryOptions,
+        public_only: bool,
+    ) -> Result<QueryResponse, RuntimeError> {
         validate_options(options)?;
         let (ids, weights, parameter_weight, weight_profile) = match options.weighting {
             WeightingMode::Manual {
@@ -414,11 +431,16 @@ impl Dataset {
         let mut seen_sets = HashSet::new();
         let mut results = Vec::with_capacity(options.result_limit);
         for (beatmap_id, record, final_distance, difficulty_distance, base_distance) in scored {
-            if !seen_sets.insert(record.beatmapset_id) {
+            if seen_sets.contains(&record.beatmapset_id) {
                 continue;
             }
+            let metadata = self.metadata_for(beatmap_id)?;
+            if public_only && !crate::is_public_beatmap(metadata.beatmap_id, &metadata.online_url) {
+                continue;
+            }
+            seen_sets.insert(record.beatmapset_id);
             results.push(QueryResult {
-                metadata: self.metadata_for(beatmap_id)?,
+                metadata,
                 record,
                 final_distance,
                 difficulty_distance,

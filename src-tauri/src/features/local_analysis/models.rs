@@ -655,6 +655,8 @@ pub enum BackgroundSize {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct LocalIndexClientStatus {
+    /// 恢复或修复失败，与监听状态独立。成功恢复或重新扫描后清除。
+    pub restore_error: Option<String>,
     /// `idle`、`watching`、`pending`、`scanning` 或 `error`。
     pub phase: String,
     /// 监听到但尚未触发增量扫描的变更次数。
@@ -671,6 +673,7 @@ pub struct LocalIndexClientStatus {
 impl Default for LocalIndexClientStatus {
     fn default() -> Self {
         Self {
+            restore_error: None,
             phase: "idle".into(),
             pending_changes: 0,
             last_change_at: None,

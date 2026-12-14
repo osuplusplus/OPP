@@ -1,6 +1,7 @@
 import "../styles/stageBackground.css";
 import { useState } from "react";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
+import { useOppReducedMotion } from "../lib/motionPreference";
 
 function Artwork({ source }: { source: string }) {
   const [failed, setFailed] = useState(false);
@@ -8,7 +9,7 @@ function Artwork({ source }: { source: string }) {
 }
 
 export function StageBackground({ source, reduceMotion = false }: { source: string | null; reduceMotion?: boolean }) {
-  const systemReduced = useReducedMotion();
+  const systemReduced = useOppReducedMotion();
   const reduced = reduceMotion || systemReduced;
   return <div className="local-stage-art" aria-hidden="true">
     <AnimatePresence initial={false}>

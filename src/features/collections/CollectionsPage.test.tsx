@@ -85,6 +85,19 @@ it("reads the explicitly selected lazer source and exposes source errors", async
   client.clear();
 });
 
+it("describes the Stable import flow and restores focus to the help button", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><MemoryRouter><CollectionsPage /></MemoryRouter></QueryClientProvider>);
+  const user = userEvent.setup();
+  const help = screen.getByRole("button", { name: "如何导入 lazer" });
+  await user.click(help);
+  expect(screen.getByRole("dialog", { name: "如何导入 lazer" })).toHaveAccessibleDescription(/Realm/);
+  expect(screen.getByText("collection.db")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "知道了" }));
+  await waitFor(() => expect(help).toHaveFocus());
+  client.clear();
+});
+
 it("confirms the diff dialog before mirroring the stable side into OPP", async () => {
   const diff: CollectionRefreshPreview = {
     client: "stable",

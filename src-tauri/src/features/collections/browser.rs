@@ -10,6 +10,7 @@ use crate::{
     features::{
         local_analysis::{LocalBeatmapSummary, LocalClient},
         local_scores::LocalScore,
+        tournament_pools::TournamentMod,
     },
     infrastructure::logging::{finish_span, global},
     state::AppState,
@@ -27,7 +28,7 @@ pub struct CollectionBrowseQuery {
     /// 搜索词，按空白拆分为多个关键字，全部命中才保留该行。
     #[serde(default)]
     pub search: String,
-    /// 排序键：`title`、`stars`、`order`（保持收藏夹内顺序），缺省按图位自然排序。
+    /// 排序键：`title`、`stars`、`slot`、`order`，缺省优先使用收藏夹的自定义顺序。
     #[serde(default)]
     pub sort: String,
     /// 分页起点；会被限制并对齐到最后一个有效页的起点。
@@ -60,6 +61,8 @@ pub struct CollectionBrowseRow {
     pub slot: String,
     /// 图池原始图位标签，未经用户覆盖。
     pub source_slot: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pool_mods: Option<Vec<TournamentMod>>,
     pub selected_by: String,
     pub pool_comment: String,
     pub is_custom: bool,
@@ -313,6 +316,7 @@ fn browse_folders(
     let mut rows = Vec::new();
     let mut matching_folders = Vec::new();
     let mut pool = None;
+    let mut sort_by_slot = true;
     for folder in folders
         .iter()
         .filter(|f| !tokens.is_empty() || query.folder_id.as_ref().is_none_or(|id| id == &f.id))
@@ -360,7 +364,18 @@ fn browse_folders(
         {
             matching_folders.push(folder.id.clone());
         }
-        for entry in &folder.entries {
+        let use_saved_order = query.sort == "order"
+            || (matches!(query.sort.as_str(), "auto" | "")
+                && tokens.is_empty()
+                && query.folder_id.is_some()
+                && notebook.has_entry_order());
+        let entries = if use_saved_order {
+            sort_by_slot = false;
+            notebook.ordered_entries(&folder.entries)
+        } else {
+            folder.entries.iter().collect()
+        };
+        for entry in entries {
             let local = resources.find(entry);
             let record = notebook.record(entry);
             let all_scores: Vec<_> = local_scores
@@ -480,6 +495,7 @@ fn browse_folders(
                     local: local.map(|(_, m, _, _)| m.clone()),
                     slot: label,
                     source_slot,
+                    pool_mods: slot.and_then(|s| s.mods.clone()),
                     selected_by,
                     pool_comment,
                     is_custom: slot.is_some_and(|s| s.is_custom),
@@ -493,7 +509,14 @@ fn browse_folders(
         }
     }
     match query.sort.as_str() {
-        "title" => rows.sort_by_key(|r| r.entry.title.to_lowercase()),
+        "title" => rows.sort_by_cached_key(|r| {
+            let title = r.entry.title.trim();
+            (
+                title.is_empty(),
+                title.to_lowercase(),
+                r.entry.difficulty_name.to_lowercase(),
+            )
+        }),
         "stars" => rows.sort_by(|a, b| {
             a.local
                 .as_ref()
@@ -516,8 +539,8 @@ fn browse_folders(
                         .unwrap_or(f64::INFINITY),
                 )
         }),
-        "order" => {}
-        _ => rows.sort_by_key(|r| slot_key(&r.slot)),
+        _ if sort_by_slot && query.sort != "order" => rows.sort_by_key(|r| slot_key(&r.slot)),
+        _ => {}
     }
     let total = rows.len();
     let limit = query.limit.unwrap_or(50).clamp(1, 100);
@@ -745,6 +768,7 @@ mod tests {
                         .into_iter()
                         .map(|label| super::super::notebook::PoolSlot {
                             metadata: None,
+                            mods: Some(vec![]),
                             is_custom: false,
                             is_original: false,
                             download_disabled: false,
@@ -776,6 +800,7 @@ mod tests {
         .unwrap();
         assert_eq!(found.total, 2);
         assert_eq!(found.items[0].slot, "NM2");
+        assert_eq!(found.items[0].pool_mods, Some(vec![]));
         assert_eq!(found.items[1].slot, "NM10");
         assert_eq!(found.items[0].record, found.items[1].record);
         assert_eq!(found.overview.noted_count, 1);

@@ -45,6 +45,8 @@ pub struct PersonalRecord {
 pub struct PoolSlot {
     pub beatmap_id: i32,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mods: Option<Vec<crate::features::tournament_pools::TournamentMod>>,
     pub selected_by: String,
     pub comment: String,
     /// 是否自定义谱位（来自图池提供方标记）。
@@ -80,6 +82,8 @@ pub(super) struct Notebook {
     version: u32,
     #[serde(default)]
     pub records: HashMap<String, PersonalRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    entry_order: Vec<String>,
     #[serde(default, skip_serializing)]
     pub pool: Option<PoolSnapshot>,
 }
@@ -95,6 +99,7 @@ impl Default for Notebook {
         Self {
             version: 1,
             records: HashMap::new(),
+            entry_order: Vec::new(),
             pool: None,
         }
     }
@@ -116,6 +121,32 @@ fn keys(entry: &CollectionEntry) -> Vec<String> {
     keys
 }
 impl Notebook {
+    pub(super) fn has_entry_order(&self) -> bool {
+        !self.entry_order.is_empty()
+    }
+
+    pub(super) fn ordered_entries<'a>(
+        &self,
+        entries: &'a [CollectionEntry],
+    ) -> Vec<&'a CollectionEntry> {
+        let mut entries: Vec<_> = entries.iter().collect();
+        if self.has_entry_order() {
+            let positions: HashMap<_, _> = self
+                .entry_order
+                .iter()
+                .enumerate()
+                .map(|(position, id)| (id.as_str(), position))
+                .collect();
+            entries.sort_by_key(|entry| {
+                positions
+                    .get(entry.id.as_str())
+                    .copied()
+                    .unwrap_or(usize::MAX)
+            });
+        }
+        entries
+    }
+
     /// 按候选键顺序查找条目记录，找不到返回空的默认记录。
     pub fn record(&self, entry: &CollectionEntry) -> PersonalRecord {
         keys(entry)
@@ -244,6 +275,35 @@ impl NotebookStore {
             Ok(())
         })();
         finish_span(span, result)
+    }
+
+    pub(super) fn move_entry(
+        &self,
+        folder: &str,
+        entries: &[CollectionEntry],
+        entry_id: &str,
+        from: usize,
+        to: usize,
+    ) -> CommandResult<()> {
+        self.update(folder, |notebook| {
+            let mut ordered = notebook.ordered_entries(entries);
+            if ordered.get(from).is_none_or(|entry| entry.id != entry_id) {
+                return Err(CommandError::new(
+                    "COLLECTION_ORDER_CHANGED",
+                    "谱面顺序已更新，请确认当前位置后重试",
+                ));
+            }
+            if to >= ordered.len() {
+                return Err(CommandError::new(
+                    "COLLECTION_POSITION_INVALID",
+                    "目标位置超出收藏夹范围",
+                ));
+            }
+            let entry = ordered.remove(from);
+            ordered.insert(to, entry);
+            notebook.entry_order = ordered.into_iter().map(|entry| entry.id.clone()).collect();
+            Ok(())
+        })
     }
     /// 保存条目记录（乐观锁）。
     ///
@@ -392,6 +452,43 @@ mod tests {
             resolved: false,
         }
     }
+
+    #[test]
+    fn entry_order_survives_reload_and_reconciles_changed_membership() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = NotebookStore::new(dir.path());
+        let first = entry();
+        let second = CollectionEntry {
+            id: "second".into(),
+            ..entry()
+        };
+        let third = CollectionEntry {
+            id: "third".into(),
+            ..entry()
+        };
+        let added = CollectionEntry {
+            id: "added".into(),
+            ..entry()
+        };
+        let entries = vec![first.clone(), second, third.clone()];
+        store.move_entry("folder", &entries, "third", 2, 0).unwrap();
+        assert_eq!(
+            store
+                .move_entry("folder", &entries, "third", 2, 1)
+                .unwrap_err()
+                .code,
+            "COLLECTION_ORDER_CHANGED"
+        );
+
+        let reopened = NotebookStore::new(dir.path()).get("folder").unwrap();
+        let refreshed = [added, first, third];
+        let ids: Vec<_> = reopened
+            .ordered_entries(&refreshed)
+            .into_iter()
+            .map(|entry| entry.id.as_str())
+            .collect();
+        assert_eq!(ids, ["third", "first", "added"]);
+    }
     /// 记录在条目身份变化与重启后仍可找回，且不跨收藏夹泄漏。
     #[test]
     fn records_survive_restart_identity_changes_and_are_folder_scoped() {
@@ -444,6 +541,7 @@ mod tests {
                     },
                     slots: vec![PoolSlot {
                         metadata: None,
+                        mods: None,
                         is_custom: false,
                         is_original: false,
                         download_disabled: false,

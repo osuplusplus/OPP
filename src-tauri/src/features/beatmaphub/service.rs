@@ -25,8 +25,19 @@ use crate::{
     state::AppState,
 };
 
-/// 服务端 API 根地址。
-pub const BASE_URL: &str = "http://8.137.98.96/api/v2";
+/// 服务端已使用 Let's Encrypt IP 证书提供 HTTPS，默认加密传输；
+/// 仅在排查证书故障时可于构建时设置 `OPP_PACKHUB_HTTPS=0` 回退明文。
+const USE_HTTPS: bool = match option_env!("OPP_PACKHUB_HTTPS") {
+    Some(value) => !matches!(value.as_bytes(), [b'0']),
+    None => true,
+};
+
+/// PackHub API 根地址，协议由 `USE_HTTPS` 决定。
+pub const BASE_URL: &str = if USE_HTTPS {
+    "https://8.137.98.96/api/v2"
+} else {
+    "http://8.137.98.96/api/v2"
+};
 /// 系统凭据库（keyring）中的服务名。
 const SERVICE: &str = "com.opp.desktop";
 /// keyring 中 Ed25519 设备私钥的条目名。
@@ -77,6 +88,8 @@ impl BeatmapHubService {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok());
         let mut client_builder = Client::builder()
             .timeout(std::time::Duration::from_secs(20))
+            .https_only(USE_HTTPS)
+            .redirect(reqwest::redirect::Policy::none())
             // Some Windows system proxies terminate Cloudflare HTTP/2 streams with an EOF.
             // Hub payloads are small, so HTTP/1.1 is the more compatible transport here.
             .http1_only()
@@ -231,6 +244,22 @@ impl BeatmapHubService {
     /// 获取当前用户资料与已绑定设备列表。
     pub async fn profile(&self) -> CommandResult<Profile> {
         self.auth_json(Method::GET, "/auth/me", None).await
+    }
+
+    /// 用设备会话鉴权，正文与反馈编号仅通过 HTTPS 发送。
+    pub(super) async fn send_feedback(&self, id: uuid::Uuid, message: &str) -> CommandResult<()> {
+        if !USE_HTTPS {
+            return Err(CommandError::new(
+                "FEEDBACK_HTTPS_REQUIRED",
+                "反馈服务需要 HTTPS",
+            ));
+        }
+        self.auth_empty(
+            Method::POST,
+            "/feedback",
+            Some(json!({ "id": id.to_string(), "message": message })),
+        )
+        .await
     }
 
     /// 吊销指定设备在服务端的访问权。
@@ -937,6 +966,10 @@ async fn response_error(response: Response) -> CommandError {
         .get("x-request-id")
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
+    let retry_after = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok()?.parse().ok());
     let status = response.status();
     let envelope = response.json::<ErrorEnvelope>().await.ok();
     let error = envelope
@@ -947,7 +980,7 @@ async fn response_error(response: Response) -> CommandError {
                 format!("BeatmapHub 请求失败（HTTP {status}）"),
             )
         });
-    error.request_id(request_id)
+    error.request_id(request_id).retry_after(retry_after)
 }
 
 // 复用同一套 HTTP 与认证栈，向 community 模块提供后端访问能力。

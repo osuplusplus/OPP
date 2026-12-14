@@ -5,11 +5,13 @@ export function Toggle({
   label,
   description,
   checked,
+  disabled,
   onChange,
 }: {
   label: string;
   description: string;
   checked: boolean;
+  disabled?: boolean;
   onChange: (value: boolean) => void;
 }) {
   return (
@@ -21,7 +23,8 @@ export function Toggle({
       <Switch.Root
         aria-label={label}
         checked={checked}
-        className="relative h-6 w-11 shrink-0 rounded-full bg-slate-500 data-[state=checked]:bg-[var(--theme-primary)]"
+        disabled={disabled}
+        className="relative h-6 w-11 shrink-0 rounded-full bg-slate-500 data-[state=checked]:bg-[var(--theme-primary)] disabled:opacity-45"
         onCheckedChange={onChange}
       >
         <Switch.Thumb className="block size-5 translate-x-0.5 rounded-full bg-white transition-transform data-[state=checked]:translate-x-5" />
