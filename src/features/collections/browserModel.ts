@@ -33,9 +33,17 @@ export function collectionScoreSource(score: CollectionPersonalRecord["represent
   return scoring[score.scoring] ?? score.scoring;
 }
 
-export function localCollectionRoute(row: CollectionBrowseRow) {
+export function collectionBeatmapRoute(row: CollectionBrowseRow) {
+  if (!row.local) {
+    const setId = row.entry.beatmapset_id || row.metadata?.beatmapset_id;
+    const beatmapId = row.entry.beatmap_id || row.metadata?.id;
+    const params = new URLSearchParams();
+    if (setId && setId > 0) params.set("beatmapset", String(setId));
+    if (beatmapId && beatmapId > 0) params.set("beatmap", String(beatmapId));
+    return params.size ? `/online/beatmaps?${params}` : null;
+  }
   const local = row.local;
-  return local ? `/local/maps?${new URLSearchParams({ client: local.resource.client, ruleset: local.ruleset, resource: local.resource.resource_id, set: local.set_key })}` : null;
+  return `/local/maps?${new URLSearchParams({ client: local.resource.client, ruleset: local.ruleset, resource: local.resource.resource_id, set: local.set_key })}`;
 }
 export function scoreLabel(score: CollectionPersonalRecord["representative"]) {
   return score ? `${score.score.toLocaleString()}${score.accuracy == null ? "" : ` · ${(score.accuracy * 100).toFixed(2)}%`}` : "暂无成绩";

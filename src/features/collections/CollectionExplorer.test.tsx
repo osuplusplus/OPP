@@ -6,6 +6,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { desktopApi } from "../../shared/lib/tauri";
 import type { CollectionBrowseRow, CollectionFolderSummary } from "../../shared/types/osu";
 import { stageSet } from "../local-analysis/stageFixtures.test-data";
+import { collectionBeatmapRoute } from "./browserModel";
 import { CollectionExplorer } from "./CollectionExplorer";
 import { CollectionFolderTile } from "./CollectionFolderTile";
 import { CollectionRecordDrawer } from "./CollectionRecordDrawer";
@@ -27,6 +28,17 @@ const row: CollectionBrowseRow = { key: "folder:entry:0", folder_id: "folder", f
   entry: { id: "entry", beatmap_id: 502, beatmapset_id: 456, checksum: "md5", ruleset: "osu", difficulty_name: "Insane", title: "Song", artist: "Artist", creator: "Mapper", resolved: true }, local: stageSet.difficulties[0], slot: "NM2", source_slot: "NM2", selected_by: "", pool_comment: "",
   record: { revision: 0, tags: [], note: "这里容易失误", slot_override: null, scores: [], representative: null }, latest_score: null, representative_available: true, matches: [{ field: "笔记", text: "这里容易失误" }] };
 function createClient() { return new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }); }
+it("opens missing maps directly at the saved set and difficulty", () => {
+  const missing = { ...row, local: null };
+  expect(collectionBeatmapRoute(missing)).toBe("/online/beatmaps?beatmapset=456&beatmap=502");
+  expect(collectionBeatmapRoute({ ...missing, entry: { ...row.entry, beatmapset_id: null } }))
+    .toBe("/online/beatmaps?beatmap=502");
+  expect(collectionBeatmapRoute({ ...missing, entry: { ...row.entry, beatmap_id: null } }))
+    .toBe("/online/beatmaps?beatmapset=456");
+  expect(collectionBeatmapRoute({ ...missing, entry: { ...row.entry, beatmap_id: null, beatmapset_id: null } }))
+    .toBeNull();
+});
+
 function LocalPage() { const location = useLocation(); const navigate = useNavigate(); return <><p>{location.search}</p><button onClick={() => navigate(-1)}>返回收藏</button></>; }
 beforeEach(() => {
   sessionStorage.clear(); vi.clearAllMocks(); vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
