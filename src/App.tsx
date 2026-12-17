@@ -125,7 +125,7 @@ export default function App() {
         <HashRouter>
           <TitleBar actions={<>
             <MusicPlayer stageSource={stageMusicSource} />
-            {import.meta.env.VITE_OPP_QUICK_FEEDBACK !== "0" && <QuickFeedback />}
+            <QuickFeedback />
             <DownloadCenter />
           </>} />
           <StageMusicSourceContext.Provider value={setStageMusicSource}>

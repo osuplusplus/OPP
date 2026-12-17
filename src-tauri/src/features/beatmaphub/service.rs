@@ -25,19 +25,8 @@ use crate::{
     state::AppState,
 };
 
-/// 服务端已使用 Let's Encrypt IP 证书提供 HTTPS，默认加密传输；
-/// 仅在排查证书故障时可于构建时设置 `OPP_PACKHUB_HTTPS=0` 回退明文。
-const USE_HTTPS: bool = match option_env!("OPP_PACKHUB_HTTPS") {
-    Some(value) => !matches!(value.as_bytes(), [b'0']),
-    None => true,
-};
-
-/// PackHub API 根地址，协议由 `USE_HTTPS` 决定。
-pub const BASE_URL: &str = if USE_HTTPS {
-    "https://8.137.98.96/api/v2"
-} else {
-    "http://8.137.98.96/api/v2"
-};
+/// 曲包、社区、备份和反馈共用的生产 API，禁止降级到明文传输。
+pub const BASE_URL: &str = "https://l1rics.xyz/api/v2";
 /// 系统凭据库（keyring）中的服务名。
 const SERVICE: &str = "com.opp.desktop";
 /// keyring 中 Ed25519 设备私钥的条目名。
@@ -86,9 +75,21 @@ impl BeatmapHubService {
         let identity = fs::read(&identity_path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let client = Self::build_client()?;
+        Ok(Self {
+            client,
+            identity_path,
+            identity: Mutex::new(identity),
+            access_token: Mutex::new(None),
+            bootstrap_claims: Mutex::new(None),
+            auth_lock: AsyncMutex::new(()),
+        })
+    }
+
+    fn build_client() -> CommandResult<Client> {
         let mut client_builder = Client::builder()
             .timeout(std::time::Duration::from_secs(20))
-            .https_only(USE_HTTPS)
+            .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
             // Some Windows system proxies terminate Cloudflare HTTP/2 streams with an EOF.
             // Hub payloads are small, so HTTP/1.1 is the more compatible transport here.
@@ -103,17 +104,9 @@ impl BeatmapHubService {
             })?;
             client_builder = client_builder.proxy(proxy);
         }
-        let client = client_builder
+        client_builder
             .build()
-            .map_err(|error| CommandError::network(error.to_string()))?;
-        Ok(Self {
-            client,
-            identity_path,
-            identity: Mutex::new(identity),
-            access_token: Mutex::new(None),
-            bootstrap_claims: Mutex::new(None),
-            auth_lock: AsyncMutex::new(()),
-        })
+            .map_err(|error| CommandError::network(error.to_string()))
     }
 
     /// 返回认证状态快照，不触发网络请求。
@@ -248,12 +241,6 @@ impl BeatmapHubService {
 
     /// 用设备会话鉴权，正文与反馈编号仅通过 HTTPS 发送。
     pub(super) async fn send_feedback(&self, id: uuid::Uuid, message: &str) -> CommandResult<()> {
-        if !USE_HTTPS {
-            return Err(CommandError::new(
-                "FEEDBACK_HTTPS_REQUIRED",
-                "反馈服务需要 HTTPS",
-            ));
-        }
         self.auth_empty(
             Method::POST,
             "/feedback",
@@ -1227,30 +1214,22 @@ mod tests {
         assert!(!encoded.contains('='));
     }
 
-    /// 依赖本地代理的真实连通性检查，平时默认跳过。
+    /// 使用生产网络配置检查真实路由，不写入反馈或创建会话。
     #[tokio::test]
     #[ignore = "live production transport check"]
-    async fn staging_packhub_is_reachable_with_hub_transport() {
-        let proxy_url = crate::infrastructure::proxy::discover_proxy_url()
-            .expect("local proxy on port 7890 is required");
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .proxy(reqwest::Proxy::all(proxy_url).unwrap())
-            .http1_only()
-            .timeout(std::time::Duration::from_secs(20))
-            .build()
-            .unwrap();
-        let response = client.get(super::BASE_URL).send().await.unwrap();
-        assert!(response.status().is_success());
-
-        let challenge = client
-            .post(format!("{}/auth/challenge", super::BASE_URL))
-            .json(
-                &serde_json::json!({ "public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }),
-            )
-            .send()
-            .await
-            .unwrap();
-        assert!(challenge.status().is_success() || challenge.status().is_client_error());
+    async fn production_feedback_rejects_anonymous_requests() {
+        let client = super::BeatmapHubService::build_client().unwrap();
+        let base = super::BASE_URL;
+        for request in [
+            client
+                .post(format!("{base}/feedback"))
+                .json(&serde_json::json!({})),
+            client.get(format!("{base}/admin/feedback")),
+        ] {
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
+            let body: serde_json::Value = response.json().await.unwrap();
+            assert_eq!(body["error"]["code"], "INVALID_TOKEN");
+        }
     }
 }
