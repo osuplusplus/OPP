@@ -26,8 +26,16 @@ use crate::{
         tournament_pools::RomaiPoolsClient,
         translation::TranslationService,
     },
-    infrastructure::{osu_api::OsuApi, storage::StateStore},
+    infrastructure::osu_api::OsuApi,
 };
+
+impl std::ops::Deref for AppState {
+    type Target = opp_core::Core;
+
+    fn deref(&self) -> &Self::Target {
+        &self.core
+    }
+}
 
 /// 进行中的一次 OAuth 授权流程：`state` 为随授权请求发送的 OAuth state 参数，
 /// `cancel` 用于中止仍在等待回调的登录任务。
@@ -57,7 +65,7 @@ pub struct AppState {
     /// RomAI 图池客户端（比赛图池来源，全量索引缓存于应用数据目录）。
     pub romai_pools: RomaiPoolsClient,
     pub similarity: Arc<SimilarityRuntime>,
-    pub store: Arc<StateStore>,
+    pub core: Arc<opp_core::Core>,
     pub oauth: Mutex<OAuthRuntime>,
     /// 进行中谱面下载的取消标记，任务侧持有 `Arc` 克隆；`None` 表示当前无下载任务。
     pub beatmap_download: Mutex<Option<Arc<AtomicBool>>>,
@@ -87,7 +95,7 @@ impl AppState {
             .map(|logger| logger.operation("app.lifecycle", "initialize_services"));
         // 闭包包住全部组装步骤，统一交给 `finish_span` 记录成败与耗时。
         let result = (|| {
-            let store = Arc::new(StateStore::load(app_data_dir)?);
+            let core = Arc::new(opp_core::Core::new(app_data_dir)?);
             let local_analysis = Arc::new(LocalAnalysisService::new(app_data_dir)?);
             let local_database = Arc::new(
                 crate::features::local_database::LocalDatabaseService::new(app_data_dir),
@@ -103,7 +111,7 @@ impl AppState {
             let collections = Arc::new(CollectionService::new(app_data_dir)?);
             let beatmaphub = Arc::new(BeatmapHubService::new(app_data_dir)?);
             local_analysis
-                .set_thumbnail_cache_limit_mb(store.settings_snapshot()?.cache_limit_mb)?;
+                .set_thumbnail_cache_limit_mb(core.store.settings_snapshot()?.cache_limit_mb)?;
             Ok(Self {
                 local_database,
                 career,
@@ -120,7 +128,7 @@ impl AppState {
                 osu_collector: OsuCollectorClient::new()?,
                 romai_pools: RomaiPoolsClient::new(app_data_dir)?,
                 similarity: Arc::new(SimilarityRuntime::default()),
-                store,
+                core,
                 oauth: Mutex::new(OAuthRuntime::default()),
                 beatmap_download: Mutex::new(None),
                 download_queue: DownloadQueue::default(),

@@ -55,7 +55,9 @@ pub(crate) fn constrain(
     y: Option<i32>,
     height: f64,
 ) -> CommandResult<()> {
-    let monitors = window.available_monitors()?;
+    let monitors = window
+        .available_monitors()
+        .map_err(crate::shell::window_error)?;
     let requested = x.zip(y);
     let monitor = requested
         .and_then(|(x, y)| {
@@ -71,21 +73,25 @@ pub(crate) fn constrain(
         let area = monitor.work_area();
         let width = (360.0 * scale).min(f64::from(area.size.width));
         let height = (height * scale).min(f64::from(area.size.height));
-        window.set_size(tauri::PhysicalSize::new(width as u32, height as u32))?;
+        window
+            .set_size(tauri::PhysicalSize::new(width as u32, height as u32))
+            .map_err(crate::shell::window_error)?;
         let (x, y) = requested.unwrap_or((
             area.position.x + area.size.width as i32 - width as i32 - 24,
             area.position.y + 24,
         ));
-        window.set_position(PhysicalPosition::new(
-            x.clamp(
-                area.position.x,
-                area.position.x + area.size.width as i32 - width as i32,
-            ),
-            y.clamp(
-                area.position.y,
-                area.position.y + area.size.height as i32 - height as i32,
-            ),
-        ))?;
+        window
+            .set_position(PhysicalPosition::new(
+                x.clamp(
+                    area.position.x,
+                    area.position.x + area.size.width as i32 - width as i32,
+                ),
+                y.clamp(
+                    area.position.y,
+                    area.position.y + area.size.height as i32 - height as i32,
+                ),
+            ))
+            .map_err(crate::shell::window_error)?;
     }
     Ok(())
 }
@@ -128,13 +134,17 @@ pub(crate) fn switch(
         if mini {
             // 先把主窗口的几何与会话保存起来，切回时按原样恢复。
             if let Some(main) = app.get_webview_window("main") {
-                let size = main.inner_size()?.to_logical::<f64>(main.scale_factor()?);
-                let position = main.outer_position()?;
+                let scale = main.scale_factor().map_err(crate::shell::window_error)?;
+                let size = main
+                    .inner_size()
+                    .map_err(crate::shell::window_error)?
+                    .to_logical::<f64>(scale);
+                let position = main.outer_position().map_err(crate::shell::window_error)?;
                 session.width = Some(size.width);
                 session.height = Some(size.height);
                 session.x = Some(position.x);
                 session.y = Some(position.y);
-                session.maximized = main.is_maximized()?;
+                session.maximized = main.is_maximized().map_err(crate::shell::window_error)?;
             }
             // 仅接受站内路由（以 “/” 开头且长度受限）才写入会话。
             if let Some(route) = route.filter(|r| r.starts_with('/') && r.len() < 4096) {
@@ -156,7 +166,7 @@ pub(crate) fn switch(
             // Linux deliberately reuses its context: WebKit's network process outlives destroyed contexts.
             #[cfg(windows)]
             let builder = builder.data_directory(state.music.directory.join("mini-webview"));
-            let window = builder.build()?;
+            let window = builder.build().map_err(crate::shell::window_error)?;
             constrain(&window, session.mini_x, session.mini_y, 72.0)?;
             let handle = app.clone();
             // 关闭请求只隐藏迷你窗口（保留实例便于再次唤起）；移动时把位置记入会话。
@@ -178,13 +188,13 @@ pub(crate) fn switch(
         } else {
             // 主窗口仍存活：直接显示、恢复完整模式并销毁迷你窗口。
             if let Some(main) = app.get_webview_window("main") {
-                main.show()?;
-                main.set_focus()?;
+                main.show().map_err(crate::shell::window_error)?;
+                main.set_focus().map_err(crate::shell::window_error)?;
                 state.music.state.lock().unwrap().mini = false;
                 state.music_only.store(false, Ordering::Relaxed);
                 state.local_analysis.set_music_only(false);
                 if let Some(mini) = app.get_webview_window("mini-player") {
-                    mini.destroy()?;
+                    mini.destroy().map_err(crate::shell::window_error)?;
                 }
                 *state.music.switching.lock().unwrap() = None;
                 return Ok(());
@@ -203,30 +213,40 @@ pub(crate) fn switch(
                 "window.location.hash = {};",
                 serde_json::to_string(&session.route)?
             );
-            let window = WebviewWindowBuilder::from_config(app, config)?
+            let window = WebviewWindowBuilder::from_config(app, config)
+                .map_err(crate::shell::window_error)?
                 .visible(false)
                 .initialization_script(script)
-                .build()?;
-            window.set_size(LogicalSize::new(
-                session.width.unwrap_or(1440.0).max(1120.0),
-                session.height.unwrap_or(900.0).max(720.0),
-            ))?;
+                .build()
+                .map_err(crate::shell::window_error)?;
+            window
+                .set_size(LogicalSize::new(
+                    session.width.unwrap_or(1440.0).max(1120.0),
+                    session.height.unwrap_or(900.0).max(720.0),
+                ))
+                .map_err(crate::shell::window_error)?;
             // 坐标仍落在某个显示器内才恢复，否则居中（避免拔掉显示器后窗口找不回）。
             if let Some((x, y)) = session.x.zip(session.y) {
-                let on_screen = window.available_monitors()?.iter().any(|m| {
-                    x >= m.position().x
-                        && y >= m.position().y
-                        && x < m.position().x + m.size().width as i32
-                        && y < m.position().y + m.size().height as i32
-                });
+                let on_screen = window
+                    .available_monitors()
+                    .map_err(crate::shell::window_error)?
+                    .iter()
+                    .any(|m| {
+                        x >= m.position().x
+                            && y >= m.position().y
+                            && x < m.position().x + m.size().width as i32
+                            && y < m.position().y + m.size().height as i32
+                    });
                 if on_screen {
-                    window.set_position(PhysicalPosition::new(x, y))?;
+                    window
+                        .set_position(PhysicalPosition::new(x, y))
+                        .map_err(crate::shell::window_error)?;
                 } else {
-                    window.center()?;
+                    window.center().map_err(crate::shell::window_error)?;
                 }
             }
             if session.maximized {
-                window.maximize()?;
+                window.maximize().map_err(crate::shell::window_error)?;
             }
         }
         *state.music.session.lock().unwrap() = session.clone();
@@ -291,14 +311,14 @@ pub(crate) fn ready(app: &tauri::AppHandle, label: &str) -> CommandResult<Window
         let new = app
             .get_webview_window(label)
             .ok_or_else(|| failure("目标窗口不存在"))?;
-        new.show()?;
-        new.set_focus()?;
+        new.show().map_err(crate::shell::window_error)?;
+        new.set_focus().map_err(crate::shell::window_error)?;
         let old = if mini { "main" } else { "mini-player" };
         if let Some(window) = app.get_webview_window(old) {
             if mini && background_tasks(&state) > 0 {
-                window.hide()?;
+                window.hide().map_err(crate::shell::window_error)?;
             } else {
-                window.destroy()?;
+                window.destroy().map_err(crate::shell::window_error)?;
             }
         }
         {

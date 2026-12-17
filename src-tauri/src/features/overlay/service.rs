@@ -235,21 +235,27 @@ fn apply_mode(app: &AppHandle, mode: OverlayMode) -> CommandResult<()> {
             OverlayMode::Hud | OverlayMode::Hidden => HUD_SIZE,
             OverlayMode::Panel => panel_size_on(&monitor),
         };
-        window.set_size(LogicalSize::new(size.0, size.1))?;
-        window.set_position(anchored_position(
-            &monitor,
-            Corner::parse(&settings.overlay_corner),
-            size,
-        ))?;
+        window
+            .set_size(LogicalSize::new(size.0, size.1))
+            .map_err(crate::shell::window_error)?;
+        window
+            .set_position(anchored_position(
+                &monitor,
+                Corner::parse(&settings.overlay_corner),
+                size,
+            ))
+            .map_err(crate::shell::window_error)?;
     }
     // HUD 默认点击穿透，让输入直达游戏；隐藏与面板恢复交互（隐藏态不可见无妨）。
-    window.set_ignore_cursor_events(mode == OverlayMode::Hud && settings.overlay_click_through)?;
+    window
+        .set_ignore_cursor_events(mode == OverlayMode::Hud && settings.overlay_click_through)
+        .map_err(crate::shell::window_error)?;
     match mode {
         OverlayMode::Panel => {
             // 打开面板前记录前台窗口（通常是游戏），收起时归还键盘焦点。
             remember_foreground(&window);
-            window.show()?;
-            window.set_focus()?;
+            window.show().map_err(crate::shell::window_error)?;
+            window.set_focus().map_err(crate::shell::window_error)?;
         }
         OverlayMode::Hud => {
             // HUD 可见性由调用方（show_overlay / 游戏事件）决定，这里只重排。
@@ -261,7 +267,7 @@ fn apply_mode(app: &AppHandle, mode: OverlayMode) -> CommandResult<()> {
             if previous == OverlayMode::Panel {
                 restore_foreground();
             }
-            window.hide()?;
+            window.hide().map_err(crate::shell::window_error)?;
         }
     }
     let _ = app.emit(OVERLAY_MODE_EVENT, mode.as_str());
@@ -345,7 +351,7 @@ pub fn show_overlay(app: &AppHandle) -> CommandResult<()> {
             mode
         },
     )?;
-    window.show()?;
+    window.show().map_err(crate::shell::window_error)?;
     Ok(())
 }
 
@@ -359,7 +365,7 @@ pub fn hide_overlay(app: &AppHandle) -> CommandResult<()> {
         if let Ok(mut mode) = CURRENT_MODE.lock() {
             *mode = OverlayMode::Hidden;
         }
-        window.hide()?;
+        window.hide().map_err(crate::shell::window_error)?;
         let _ = app.emit(OVERLAY_MODE_EVENT, "hidden");
     }
     Ok(())

@@ -287,36 +287,19 @@ pub fn clear_profile_cache(state: State<'_, AppState>) -> CommandResult<()> {
 #[tauri::command]
 /// 供前端调用的 Tauri 命令：读取当前状态或详情。
 /// 前端输入在命令层反序列化；失败统一通过 `CommandResult` 返回可展示的原因。
-pub async fn get_settings(app: AppHandle) -> CommandResult<AppSettings> {
-    crate::infrastructure::tasks::blocking_io("get_settings", move || {
-        let state = app.state::<AppState>();
-        let mut settings = state.store.settings_snapshot()?;
-        if settings.beatmap_download_directory.is_none() {
-            settings = state.store.update_settings(|settings| {
-                if settings.beatmap_download_directory.is_none() {
-                    settings.beatmap_download_directory = default_download_directory();
-                }
-                settings.clone()
-            })?;
-        }
-        Ok(settings)
-    })
-    .await?
+pub async fn get_settings(state: State<'_, AppState>) -> CommandResult<AppSettings> {
+    opp_core::features::settings::get(&state.core).await
 }
 
 /// 上报全局引导已完成版本，只升不降。
 #[tauri::command]
 /// 供前端调用的 Tauri 命令：记录用户已完成的引导状态。
 /// 前端输入在命令层反序列化；失败统一通过 `CommandResult` 返回可展示的原因。
-pub async fn mark_onboarding_seen(version: u32, app: AppHandle) -> CommandResult<AppSettings> {
-    crate::infrastructure::tasks::blocking_io("mark_onboarding_seen", move || {
-        let state = app.state::<AppState>();
-        state.store.update_settings(|settings| {
-            settings.onboarding_version = settings.onboarding_version.max(version);
-            settings.clone()
-        })
-    })
-    .await?
+pub async fn mark_onboarding_seen(
+    version: u32,
+    state: State<'_, AppState>,
+) -> CommandResult<AppSettings> {
+    opp_core::features::settings::mark_onboarding_seen(&state.core, version).await
 }
 
 /// 上报单页引导版本；`page_id` 限 ASCII 字母数字与 `-_`，版本只升不降。
@@ -326,28 +309,9 @@ pub async fn mark_onboarding_seen(version: u32, app: AppHandle) -> CommandResult
 pub async fn mark_page_onboarding_seen(
     page_id: String,
     version: u32,
-    app: AppHandle,
+    state: State<'_, AppState>,
 ) -> CommandResult<AppSettings> {
-    crate::infrastructure::tasks::blocking_io("mark_page_onboarding_seen", move || {
-        let state = app.state::<AppState>();
-        if page_id.is_empty()
-            || page_id.len() > 64
-            || !page_id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        {
-            return Err(CommandError::new("INVALID_PAGE_ID", "页面引导标识无效"));
-        }
-        state.store.update_settings(|settings| {
-            let stored = settings
-                .page_onboarding_versions
-                .entry(page_id)
-                .or_default();
-            *stored = (*stored).max(version);
-            settings.clone()
-        })
-    })
-    .await?
+    opp_core::features::settings::mark_page_onboarding_seen(&state.core, page_id, version).await
 }
 
 /// 持久化新设置：钳制缓存上限、补默认下载目录，并让覆盖层配置即时生效。

@@ -1,12 +1,14 @@
 //! OPP 后端应用入口：组装 Tauri、共享状态、后台监视器与命令注册。
 
 mod commands;
-mod domain;
-mod error;
 mod features;
 mod infrastructure;
+mod shell;
 mod state;
 mod tools;
+
+pub(crate) use opp_core::{domain, error};
+pub(crate) use opp_core::{log_error, log_info, log_warn};
 
 use commands::*;
 mod startup;

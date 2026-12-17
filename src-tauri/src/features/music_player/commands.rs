@@ -240,14 +240,18 @@ pub fn music_mini_layout(
         if window.label() != "mini-player" {
             return Err(failure("该操作仅用于迷你播放器"));
         }
-        let position = window.outer_position()?;
+        let position = window
+            .outer_position()
+            .map_err(crate::shell::window_error)?;
         super::windows::constrain(
             &window,
             Some(position.x),
             Some(position.y),
             if expanded { 420.0 } else { 72.0 },
         )?;
-        window.set_always_on_top(pinned)?;
+        window
+            .set_always_on_top(pinned)
+            .map_err(crate::shell::window_error)?;
         let mut session = state.music.session.lock().unwrap();
         session.pinned = Some(pinned);
         super::service::write_json(&state.music.directory.join("window.json"), &*session)

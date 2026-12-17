@@ -129,10 +129,10 @@ pub(crate) use crate::{
             view_trainer_generate, view_trainer_get_timeline, view_trainer_import,
         },
     },
-    infrastructure::logging::{
+    shell::logging_commands::{
         get_log_directory, list_log_files, open_log_directory, open_log_file, write_client_log,
     },
-    infrastructure::platform::get_capabilities,
+    shell::platform_commands::get_capabilities,
     tools::{
         calculate_beatmap_pp, cancel_lazer_dedupe, cancel_video_fix, convert_mania_beatmaps,
         dedupe_lazer_files, fix_osu_videos, generate_beatmap_preview, get_default_file_clients,

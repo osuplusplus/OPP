@@ -4577,6 +4577,7 @@ dependencies = [
  "md-5",
  "netease-cloud-music",
  "notify",
+ "opp-core",
  "osu-beatmap-preview",
  "osu-difficulty-runtime",
  "osu_replay_render",
@@ -4615,6 +4616,25 @@ dependencies = [
  "wsola",
  "x11-dl",
  "zip 4.6.1",
+]
+
+[[package]]
+name = "opp-core"
+version = "0.1.0"
+source = "git+https://github.com/L1rics06/opp-core?rev=abcb0d7b36fe6d931767a6ad8d3e40fe6c241bb5#abcb0d7b36fe6d931767a6ad8d3e40fe6c241bb5"
+dependencies = [
+ "chrono",
+ "rayon",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+ "url",
+ "uuid",
+ "windows-sys 0.59.0",
+ "winreg",
 ]
 
 [[package]]

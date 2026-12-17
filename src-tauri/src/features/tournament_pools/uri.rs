@@ -121,7 +121,8 @@ fn receive(app: &tauri::AppHandle, urls: Vec<Url>) {
                 .lock()
                 .map_err(|_| CommandError::new("TOURNAMENT_LINK_STATE", "唤起状态不可用"))?
                 .receive(reference);
-            app.emit_to("main", "tournament-pool-open", &link)?;
+            app.emit_to("main", "tournament-pool-open", &link)
+                .map_err(crate::shell::window_error)?;
             Ok(())
         })();
         if finish_span(span, result).is_ok() {
