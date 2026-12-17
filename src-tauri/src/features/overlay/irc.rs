@@ -433,8 +433,25 @@ fn record_chat_message(app: &AppHandle, channel: &str, nick: String, text: Strin
     let app = app.clone();
     opp_core::runtime::spawn(async move {
         let state = app.state::<AppState>();
+        let credential = state.store.settings_snapshot().ok().and_then(|settings| {
+            if settings.translation_enabled
+                && matches!(
+                    settings.translation_provider.as_str(),
+                    "baidu" | "tencent" | "openai"
+                )
+            {
+                state
+                    .credentials
+                    .get_translation_credential()
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            }
+        });
         let Some(translation) =
-            crate::features::translation::service::translate_incoming(&state, &text).await
+            crate::features::translation::service::translate_incoming(&state, credential, &text)
+                .await
         else {
             return;
         };

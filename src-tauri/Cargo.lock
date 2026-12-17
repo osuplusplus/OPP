@@ -4621,18 +4621,22 @@ dependencies = [
 [[package]]
 name = "opp-core"
 version = "0.1.0"
-source = "git+https://github.com/L1rics06/opp-core?rev=6fec734aa878bbdb72d04ed267ba03d3881f5250#6fec734aa878bbdb72d04ed267ba03d3881f5250"
+source = "git+https://github.com/L1rics06/opp-core?rev=ea715780a6dfa0b9725ffb9393286e57a0dcbce7#ea715780a6dfa0b9725ffb9393286e57a0dcbce7"
 dependencies = [
  "chrono",
+ "hmac",
+ "md-5",
  "rayon",
  "reqwest 0.12.28",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.20",
  "tokio",
  "url",
  "uuid",
+ "walkdir",
  "windows-sys 0.59.0",
  "winreg",
 ]

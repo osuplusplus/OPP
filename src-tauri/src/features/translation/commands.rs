@@ -19,7 +19,8 @@ pub async fn translate_texts(
     state: State<'_, AppState>,
 ) -> CommandResult<Vec<TranslationOutcome>> {
     crate::log_info!("translation", "出站翻译请求：{} 条", texts.len());
-    service::translate_outgoing(state.inner(), texts, target_lang).await
+    let credential = state.credentials.get_translation_credential()?;
+    service::translate_outgoing(state.inner(), credential, texts, target_lang).await
 }
 
 #[tauri::command]
