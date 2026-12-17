@@ -44,7 +44,7 @@ pub(crate) async fn open_download_archives(
         if client == LocalClient::Stable {
             let (opened, failures) =
                 crate::infrastructure::tasks::blocking_io("open_stable_beatmap_files", move || {
-                    crate::features::collections::downloads::import_archives_with_cancel(
+                    crate::features::beatmap_import::import_archives_with_cancel(
                         &app.state(),
                         &archive_paths,
                         &cancel,

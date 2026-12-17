@@ -246,7 +246,7 @@ pub fn ensure_status_server(app: &AppHandle) {
     }
     let overlay = app.state::<AppState>().overlay.clone();
     let tosu = app.state::<AppState>().tosu.clone();
-    tauri::async_runtime::spawn(async move {
+    opp_core::runtime::spawn(async move {
         let listener = match TcpListener::bind(("127.0.0.1", STATUS_PORT)).await {
             Ok(listener) => listener,
             Err(error) => {

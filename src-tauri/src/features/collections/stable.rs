@@ -38,9 +38,9 @@ use crate::{
 
 /// collection.db 中单个收藏夹：名称与成员难度文件的 MD5 校验和列表。
 #[derive(Debug, Clone)]
-pub(super) struct StableCollection {
-    pub(super) name: String,
-    pub(super) checksums: Vec<String>,
+pub(crate) struct StableCollection {
+    pub(crate) name: String,
+    pub(crate) checksums: Vec<String>,
 }
 
 /// 整个 collection.db 的内存镜像；版本号解析时保留，写回未知版本回退 `20200101`。

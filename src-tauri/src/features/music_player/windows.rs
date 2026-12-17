@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{error::CommandResult, state::AppState};
 use std::sync::atomic::Ordering;
-use tauri::{Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder};
+use tauri::{LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder};
 
 /// 汇总仍在占用资源的后台任务数：音乐索引、谱面下载、danser 渲染、前端任务、
 /// 游戏客户端监控、OBS 推流与直播渲染。迷你模式据此决定何时释放索引、
@@ -266,7 +266,7 @@ pub(crate) fn switch(
     }
     // 超时看门狗：新窗口 15 秒内未上报就绪则回收它并保留原窗口。
     let handle = app.clone();
-    tauri::async_runtime::spawn(async move {
+    opp_core::runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(15)).await;
         let state = handle.state::<AppState>();
         let expired = {
@@ -286,7 +286,7 @@ pub(crate) fn switch(
                 .local_analysis
                 .set_music_only(state.music.snapshot().is_ok_and(|s| s.mini));
             crate::log_warn!("music_player", "窗口切换超时，保留原窗口");
-            let _ = handle.emit("music-window-error", "窗口加载超时，已保留原窗口");
+            opp_core::emit("music-window-error", "窗口加载超时，已保留原窗口");
         }
     });
     Ok(())
@@ -336,7 +336,7 @@ pub(crate) fn ready(app: &tauri::AppHandle, label: &str) -> CommandResult<Window
             state.similarity.clear(crate::domain::Ruleset::Mania);
         }
         *state.music.switching.lock().unwrap() = None;
-        let _ = app.emit("music-player-state", state.music.snapshot()?);
+        opp_core::emit("music-player-state", &state.music.snapshot()?);
     }
     Ok(state.music.session.lock().unwrap().clone())
 }

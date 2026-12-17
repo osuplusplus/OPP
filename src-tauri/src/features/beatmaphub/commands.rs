@@ -365,11 +365,7 @@ pub async fn get_osu_collector_collection(
 #[tauri::command]
 pub async fn import_osu_collector_collection(
     collection_id: i64,
-    app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> CommandResult<ImportResult> {
-    state
-        .osu_collector
-        .import(&app, &state, collection_id)
-        .await
+    state.osu_collector.import(&state, collection_id).await
 }

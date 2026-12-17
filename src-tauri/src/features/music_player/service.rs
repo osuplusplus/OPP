@@ -20,7 +20,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tokio::sync::oneshot;
 
 /// 发送给工作线程的动作；所有动作在工作线程内串行执行。
@@ -782,7 +782,7 @@ impl Worker {
             .values()
             .any(|w| w.is_visible().unwrap_or(false));
         if force || visible {
-            let _ = self.app.emit("music-player-state", &self.state);
+            opp_core::emit("music-player-state", &self.state);
         }
         if force {
             super::media::playback(&mut self.media, &self.state);

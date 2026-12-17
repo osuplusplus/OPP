@@ -19,7 +19,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 # 钉住 opp-core 的提交号；升级时改这里并同步 Cargo.lock。
-opp-core = { git = "https://github.com/L1rics06/opp-core", rev = "abcb0d7b36fe6d931767a6ad8d3e40fe6c241bb5" }
+opp-core = { git = "https://github.com/L1rics06/opp-core", rev = "6fec734aa878bbdb72d04ed267ba03d3881f5250" }
 realm-db-reader = { git = "https://github.com/Ohdmire/realm-db-reader" }
 tauri = { version = "2", features = ["tray-icon", "image-png", "unstable"] }
 tauri-plugin-dialog = "2"

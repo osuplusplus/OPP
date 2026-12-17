@@ -16,7 +16,6 @@ pub fn live_render_move(rect: PreviewRect) -> CommandResult<()> {
 /// 热替换纹理;audio 懒加载/静音。不触碰 wgpu 设备/窗口/判定数据。
 #[tauri::command]
 pub fn live_render_set_options(
-    app: AppHandle,
     state: tauri::State<'_, crate::state::AppState>,
     options: LiveOptions,
 ) {
@@ -27,7 +26,7 @@ pub fn live_render_set_options(
         Err(error) => {
             let mut fallback = options;
             fallback.skin_path = None;
-            let _ = app.emit("live-render-skin-error", error.message);
+            opp_core::emit("live-render-skin-error", &error.message);
             fallback
         }
     };

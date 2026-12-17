@@ -26,7 +26,7 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::Utc;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::{
     domain::Ruleset,
@@ -328,7 +328,6 @@ fn handle_replay_transition(
     next: &GameStatusSnapshot,
     monitor: &GameMonitorRuntime,
     state: &AppState,
-    app: &AppHandle,
 ) {
     for after in &next.clients {
         let was_running = previous
@@ -366,9 +365,9 @@ fn handle_replay_transition(
                 .map(|path| describe_new_replay(state, after.client, path))
                 .collect();
             if !replays.is_empty() {
-                let _ = app.emit(
+                opp_core::emit(
                     "new-replays-detected",
-                    NewReplaysDetected {
+                    &NewReplaysDetected {
                         client: after.client,
                         started_at: session.started_at,
                         detected_at: Utc::now(),
@@ -389,7 +388,7 @@ pub fn start_game_monitor(
     monitor: Arc<GameMonitorRuntime>,
     app: AppHandle,
 ) {
-    tauri::async_runtime::spawn(async move {
+    opp_core::runtime::spawn(async move {
         loop {
             // 纯音频模式下且无客户端在运行时跳过扫描，避免无谓的进程查询。
             if app
@@ -439,7 +438,7 @@ pub fn start_game_monitor(
                 ));
             if changed {
                 let state = app.state::<AppState>();
-                handle_replay_transition(&previous, &next, &monitor, &state, &app);
+                handle_replay_transition(&previous, &next, &monitor, &state);
                 if game_started
                     && app
                         .state::<AppState>()
@@ -456,7 +455,7 @@ pub fn start_game_monitor(
                     &app,
                     next.clients.iter().any(|client| client.running),
                 );
-                let _ = app.emit("game-status-changed", next);
+                opp_core::emit("game-status-changed", &next);
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }

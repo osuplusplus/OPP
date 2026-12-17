@@ -1,6 +1,6 @@
 //! 图池相关 Tauri 命令：查询、同步、打开图池与修复元数据的薄封装。
 use serde::Serialize;
-use tauri::{Emitter, State};
+use tauri::State;
 
 use super::{models::*, service};
 use crate::{
@@ -68,16 +68,15 @@ struct ImportProgress<'a> {
 pub async fn open_tournament_pool(
     reference: TournamentPoolRef,
     request_id: u64,
-    app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> CommandResult<PoolOpenResult> {
     let span = global().map(|logger| logger.operation("tournament_pools", "open_tournament_pool"));
     let result = async {
         let progress = |phase: &str| {
-            let _ = app.emit_to(
+            opp_core::emit_to(
                 "main",
                 "tournament-pool-import-progress",
-                ImportProgress { request_id, phase },
+                &ImportProgress { request_id, phase },
             );
         };
         service::open_or_import(&reference, &state, || async {

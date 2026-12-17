@@ -7,7 +7,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 use tokio_tungstenite::{WebSocketStream, connect_async, tungstenite::Message};
 use uuid::Uuid;
 
@@ -383,7 +383,7 @@ pub async fn refresh_selected_obs_scene(
 /// `obs-status-changed`，并按设置在 OBS 启动时联动拉起 tosu。
 pub fn start_obs_monitor(app: AppHandle) {
     // 监控器只在后台轮询连接状态；具体场景刷新仍由显式命令触发。
-    tauri::async_runtime::spawn(async move {
+    opp_core::runtime::spawn(async move {
         let mut previous = false;
         loop {
             // 仅音乐模式（music_only）下暂停进程轮询，避免无谓探测。
@@ -402,9 +402,9 @@ pub fn start_obs_monitor(app: AppHandle) {
                 .unwrap_or(false);
             if running != previous {
                 previous = running;
-                let _ = app.emit(
+                opp_core::emit(
                     "obs-status-changed",
-                    ObsStatus {
+                    &ObsStatus {
                         running,
                         ..ObsStatus::default()
                     },

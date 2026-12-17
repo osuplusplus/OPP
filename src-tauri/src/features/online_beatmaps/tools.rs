@@ -11,7 +11,6 @@ use super::models::{
 };
 use chrono::NaiveDate;
 use serde_json::Value;
-use tauri::{AppHandle, Emitter};
 
 use crate::{
     domain::Ruleset,
@@ -421,8 +420,8 @@ pub fn progress_for_item(
 }
 
 /// 向前端广播 `beatmap-download-progress` 事件；发送失败静默忽略。
-pub fn emit_progress(app: &AppHandle, progress: BeatmapDownloadProgress) {
-    let _ = app.emit("beatmap-download-progress", progress);
+pub fn emit_progress(progress: BeatmapDownloadProgress) {
+    opp_core::emit("beatmap-download-progress", &progress);
 }
 
 // 官方搜索参数构造与各类无效筛选拒绝的单元测试。

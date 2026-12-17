@@ -9,7 +9,6 @@ use std::{
 
 use chrono::Utc;
 use futures_util::StreamExt;
-use tauri::{AppHandle, Emitter};
 use tokio_tungstenite::connect_async;
 use url::Url;
 
@@ -167,7 +166,7 @@ pub fn validate_lyrics_executable(path: &Path) -> CommandResult<PathBuf> {
 }
 
 /// 记录一条日志：按内容与来源粗分级别，写入全局日志、环形缓冲并广播前端事件。
-fn record(runtime: &TosuRuntime, app: &AppHandle, stream: &str, message: impl Into<String>) {
+fn record(runtime: &TosuRuntime, stream: &str, message: impl Into<String>) {
     let message = message.into();
     let lower = message.to_ascii_lowercase();
     let level = if lower.contains("error") || lower.contains("failed") || lower.contains("panic") {
@@ -196,12 +195,12 @@ fn record(runtime: &TosuRuntime, app: &AppHandle, stream: &str, message: impl In
             logs.pop_front();
         }
     }
-    let _ = app.emit("tosu-log", entry);
+    opp_core::emit("tosu-log", &entry);
 }
 
 /// 记录 system 来源的日志（OPP 自身产生的事件，而非子进程输出）。
-pub fn log_system(runtime: &TosuRuntime, app: &AppHandle, message: impl Into<String>) {
-    record(runtime, app, "system", message);
+pub fn log_system(runtime: &TosuRuntime, message: impl Into<String>) {
+    record(runtime, "system", message);
 }
 
 /// 解码一行子进程输出：先按 UTF-8，失败后自动检测编码（如 Windows 的 GBK）。
@@ -226,7 +225,6 @@ fn read_output<R: std::io::Read + Send + 'static>(
     reader: R,
     stream: &'static str,
     runtime: Arc<TosuRuntime>,
-    app: AppHandle,
 ) {
     std::thread::spawn(move || {
         let mut reader = BufReader::new(reader);
@@ -238,13 +236,12 @@ fn read_output<R: std::io::Read + Send + 'static>(
                 Ok(_) => {
                     let line = decode_log_line(&bytes);
                     if !line.trim().is_empty() {
-                        record(&runtime, &app, stream, line);
+                        record(&runtime, stream, line);
                     }
                 }
                 Err(error) => {
                     record(
                         &runtime,
-                        &app,
                         "system",
                         format!("读取 tosu {stream} 日志失败：{error}"),
                     );
@@ -317,7 +314,7 @@ pub(super) fn managed_tosu_path() -> CommandResult<&'static Path> {
 }
 
 #[cfg(not(windows))]
-fn spawn_elevated_tosu(runtime: &Arc<TosuRuntime>, app: &AppHandle) -> CommandResult<()> {
+fn spawn_elevated_tosu(runtime: &Arc<TosuRuntime>) -> CommandResult<()> {
     use crate::infrastructure::platform::{tosu_watchdog_python, validate_trusted_program};
 
     let mut guard = runtime
@@ -359,7 +356,6 @@ fn spawn_elevated_tosu(runtime: &Arc<TosuRuntime>, app: &AppHandle) -> CommandRe
     *guard = Some(child);
     drop(guard);
     let watch_runtime = runtime.clone();
-    let watch_app = app.clone();
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(std::time::Duration::from_millis(500));
@@ -379,7 +375,6 @@ fn spawn_elevated_tosu(runtime: &Arc<TosuRuntime>, app: &AppHandle) -> CommandRe
                     drop(guard);
                     record(
                         &watch_runtime,
-                        &watch_app,
                         "system",
                         "托管 tosu 已退出。请检查 PolicyKit 授权、系统 Python 3、程序权限及 /proc/self/fd，也可自行启动后连接。",
                     );
@@ -390,7 +385,6 @@ fn spawn_elevated_tosu(runtime: &Arc<TosuRuntime>, app: &AppHandle) -> CommandRe
     });
     record(
         runtime,
-        app,
         "system",
         "已请求 PolicyKit 授权。停止托管或退出 OPP 时将自动终止本次启动的 tosu。",
     );
@@ -398,14 +392,13 @@ fn spawn_elevated_tosu(runtime: &Arc<TosuRuntime>, app: &AppHandle) -> CommandRe
 }
 
 /// 按设置随 tosu 启动歌词代理：已有外部代理则仅提示，未配置则静默跳过。
-fn start_lyrics_if_configured(runtime: Arc<TosuRuntime>, settings: &AppSettings, app: AppHandle) {
+fn start_lyrics_if_configured(runtime: Arc<TosuRuntime>, settings: &AppSettings) {
     if !settings.launch_tosu_lyrics_with_tosu || is_lyrics_owned_running(&runtime) {
         return;
     }
     if lyrics_process_running() {
         record(
             &runtime,
-            &app,
             "lyrics:system",
             "检测到外部启动的 tosu-lyrics 代理。",
         );
@@ -416,7 +409,6 @@ fn start_lyrics_if_configured(runtime: Arc<TosuRuntime>, settings: &AppSettings,
         Err(_) => {
             record(
                 &runtime,
-                &app,
                 "lyrics:system",
                 "tosu-lyrics 未配置，已跳过歌词代理启动。",
             );
@@ -434,24 +426,22 @@ fn start_lyrics_if_configured(runtime: Arc<TosuRuntime>, settings: &AppSettings,
     match command.spawn() {
         Ok(mut child) => {
             if let Some(stdout) = child.stdout.take() {
-                read_output(stdout, "lyrics:stdout", runtime.clone(), app.clone());
+                read_output(stdout, "lyrics:stdout", runtime.clone());
             }
             if let Some(stderr) = child.stderr.take() {
-                read_output(stderr, "lyrics:stderr", runtime.clone(), app.clone());
+                read_output(stderr, "lyrics:stderr", runtime.clone());
             }
             if let Ok(mut process) = runtime.lyrics_process.lock() {
                 *process = Some(child);
             }
             record(
                 &runtime,
-                &app,
                 "lyrics:system",
                 "tosu-lyrics 代理已由 OPP 在后台启动。访问 http://127.0.0.1:41280/lyrics/",
             );
         }
         Err(error) => record(
             &runtime,
-            &app,
             "lyrics:system",
             format!("无法启动 tosu-lyrics 代理：{error}"),
         ),
@@ -460,31 +450,26 @@ fn start_lyrics_if_configured(runtime: Arc<TosuRuntime>, settings: &AppSettings,
 
 /// 启动 tosu：已有任意实例在运行则直接连接其 API；否则按平台拉起托管进程
 /// （Linux 经 pkexec 提权），最后确保实时 WebSocket 连接建立。
-pub fn start(
-    runtime: Arc<TosuRuntime>,
-    settings: &AppSettings,
-    app: AppHandle,
-) -> CommandResult<()> {
+pub fn start(runtime: Arc<TosuRuntime>, settings: &AppSettings) -> CommandResult<()> {
     if is_owned_running(&runtime) {
         return Ok(());
     }
     if process_running() {
         record(
             &runtime,
-            &app,
             "system",
             "检测到外部启动的 tosu，OPP 将直接连接其 API。",
         );
-        start_lyrics_if_configured(runtime.clone(), settings, app.clone());
-        ensure_live_connection(runtime, settings.tosu_api_base_url.clone(), app);
+        start_lyrics_if_configured(runtime.clone(), settings);
+        ensure_live_connection(runtime, settings.tosu_api_base_url.clone());
         return Ok(());
     }
     // Linux 提权只允许固定系统安装，不读取用户 PATH 或写入提权程序配置。
     #[cfg(not(windows))]
     {
-        spawn_elevated_tosu(&runtime, &app)?;
-        start_lyrics_if_configured(runtime.clone(), settings, app.clone());
-        ensure_live_connection(runtime, settings.tosu_api_base_url.clone(), app);
+        spawn_elevated_tosu(&runtime)?;
+        start_lyrics_if_configured(runtime.clone(), settings);
+        ensure_live_connection(runtime, settings.tosu_api_base_url.clone());
         return Ok(());
     }
     #[cfg(windows)]
@@ -507,25 +492,25 @@ pub fn start(
             CommandError::new("TOSU_START_FAILED", format!("无法启动 tosu：{error}"))
         })?;
         if let Some(stdout) = child.stdout.take() {
-            read_output(stdout, "stdout", runtime.clone(), app.clone());
+            read_output(stdout, "stdout", runtime.clone());
         }
         if let Some(stderr) = child.stderr.take() {
-            read_output(stderr, "stderr", runtime.clone(), app.clone());
+            read_output(stderr, "stderr", runtime.clone());
         }
         *runtime
             .tosu_process
             .lock()
             .map_err(|_| CommandError::new("TOSU_PROCESS_LOCKED", "tosu 进程状态不可用"))? =
             Some(child);
-        record(&runtime, &app, "system", "tosu 已由 OPP 在后台启动。");
-        start_lyrics_if_configured(runtime.clone(), settings, app.clone());
-        ensure_live_connection(runtime, settings.tosu_api_base_url.clone(), app);
+        record(&runtime, "system", "tosu 已由 OPP 在后台启动。");
+        start_lyrics_if_configured(runtime.clone(), settings);
+        ensure_live_connection(runtime, settings.tosu_api_base_url.clone());
         Ok(())
     }
 }
 
 /// 停止由 OPP 启动的 tosu-lyrics 代理（普通子进程，直接 kill）
-fn stop_owned_lyrics(runtime: &TosuRuntime, app: &AppHandle) {
+fn stop_owned_lyrics(runtime: &TosuRuntime) {
     if let Ok(mut lyrics) = runtime.lyrics_process.lock()
         && let Some(mut child) = lyrics.take()
     {
@@ -533,7 +518,6 @@ fn stop_owned_lyrics(runtime: &TosuRuntime, app: &AppHandle) {
         let _ = child.wait();
         record(
             runtime,
-            app,
             "lyrics:system",
             "已停止由 OPP 启动的 tosu-lyrics 代理。",
         );
@@ -557,7 +541,7 @@ pub fn cleanup_on_exit(runtime: &TosuRuntime) {
 }
 
 /// 只停止 OPP 自己启动的实例。Linux 关闭看门狗管道，不按名称或 PID 提权杀进程。
-pub fn stop(runtime: &TosuRuntime, app: &AppHandle) -> CommandResult<()> {
+pub fn stop(runtime: &TosuRuntime) -> CommandResult<()> {
     let mut guard = runtime
         .tosu_process
         .lock()
@@ -565,7 +549,7 @@ pub fn stop(runtime: &TosuRuntime, app: &AppHandle) -> CommandResult<()> {
     let child = guard.take();
     drop(guard);
     #[cfg(not(windows))]
-    stop_owned_lyrics(runtime, app);
+    stop_owned_lyrics(runtime);
     let Some(mut child) = child else {
         return Err(CommandError::new(
             "TOSU_NOT_OWNED",
@@ -579,14 +563,14 @@ pub fn stop(runtime: &TosuRuntime, app: &AppHandle) -> CommandResult<()> {
         std::thread::spawn(move || {
             let _ = child.wait();
         });
-        record(runtime, app, "system", "已请求停止托管的 tosu。");
+        record(runtime, "system", "已请求停止托管的 tosu。");
     }
     #[cfg(windows)]
     {
         let _ = child.kill();
         let _ = child.wait();
-        stop_owned_lyrics(runtime, app);
-        record(runtime, app, "system", "已停止由 OPP 启动的 tosu。");
+        stop_owned_lyrics(runtime);
+        record(runtime, "system", "已停止由 OPP 启动的 tosu。");
     }
     Ok(())
 }
@@ -624,7 +608,7 @@ fn websocket_endpoint(base: &str) -> CommandResult<String> {
 
 /// 确保实时连接任务在运行（全局单实例）；内部循环负责断线重连，地址在每次
 /// 重连前从 `live_base` 读取最新值，设置变更后无需重建任务。
-pub fn ensure_live_connection(runtime: Arc<TosuRuntime>, base: String, app: AppHandle) {
+pub fn ensure_live_connection(runtime: Arc<TosuRuntime>, base: String) {
     use std::sync::atomic::Ordering;
     if let Ok(mut live_base) = runtime.live_base.lock() {
         *live_base = Some(base);
@@ -632,7 +616,7 @@ pub fn ensure_live_connection(runtime: Arc<TosuRuntime>, base: String, app: AppH
     if runtime.connecting.swap(true, Ordering::SeqCst) {
         return;
     }
-    tauri::async_runtime::spawn(async move {
+    opp_core::runtime::spawn(async move {
         // 连接任务存续期间保持 connecting=true（防外部探测重复拉起任务）；
         // 用 Drop guard 复位，任务 panic 时也能恢复可重连状态。
         struct ConnectingGuard(Arc<TosuRuntime>);
@@ -661,7 +645,7 @@ pub fn ensure_live_connection(runtime: Arc<TosuRuntime>, base: String, app: AppH
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.message);
                     if fail_streak == 0 {
-                        record(&runtime, &app, "system", "tosu API 地址无效，等待重试。");
+                        record(&runtime, "system", "tosu API 地址无效，等待重试。");
                     }
                     fail_streak += 1;
                     tokio::time::sleep(backoff).await;
@@ -676,9 +660,9 @@ pub fn ensure_live_connection(runtime: Arc<TosuRuntime>, base: String, app: AppH
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
                     if fail_streak == 0 {
-                        record(&runtime, &app, "system", "已连接到 tosu v2 实时 API。");
+                        record(&runtime, "system", "已连接到 tosu v2 实时 API。");
                     } else {
-                        record(&runtime, &app, "system", "已重新连接到 tosu v2 实时 API。");
+                        record(&runtime, "system", "已重新连接到 tosu v2 实时 API。");
                     }
                     fail_streak = 0;
                     backoff = std::time::Duration::from_secs(2);
@@ -693,11 +677,10 @@ pub fn ensure_live_connection(runtime: Arc<TosuRuntime>, base: String, app: AppH
                                         if let Ok(mut current) = runtime.live.lock() {
                                             *current = Some(snapshot.clone());
                                         }
-                                        let _ = app.emit("tosu-live-data", snapshot);
+                                        opp_core::emit("tosu-live-data", &snapshot);
                                     }
                                     Err(error) => record(
                                         &runtime,
-                                        &app,
                                         "system",
                                         format!("无法解析 tosu 实时数据：{error}"),
                                     ),
@@ -713,7 +696,6 @@ pub fn ensure_live_connection(runtime: Arc<TosuRuntime>, base: String, app: AppH
                                 if fail_streak == 0 {
                                     record(
                                         &runtime,
-                                        &app,
                                         "system",
                                         format!("tosu 实时连接已断开：{error}，将自动重连。"),
                                     );
@@ -725,12 +707,7 @@ pub fn ensure_live_connection(runtime: Arc<TosuRuntime>, base: String, app: AppH
                     }
                     if fail_streak == 0 {
                         // 读取循环自然结束 = 连接被对端关闭（如 tosu 退出）。
-                        record(
-                            &runtime,
-                            &app,
-                            "system",
-                            "tosu 实时连接已关闭，将自动重连。",
-                        );
+                        record(&runtime, "system", "tosu 实时连接已关闭，将自动重连。");
                         fail_streak += 1;
                     }
                 }
@@ -742,7 +719,6 @@ pub fn ensure_live_connection(runtime: Arc<TosuRuntime>, base: String, app: AppH
                     if fail_streak == 0 {
                         record(
                             &runtime,
-                            &app,
                             "system",
                             format!("无法连接 tosu API：{error}，将自动重连。"),
                         );

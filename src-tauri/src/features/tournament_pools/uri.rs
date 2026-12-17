@@ -2,7 +2,7 @@
 use std::{collections::HashMap, sync::Mutex};
 
 use serde::Serialize;
-use tauri::{Emitter, Manager, State};
+use tauri::{Manager, State};
 use tauri_plugin_deep_link::DeepLinkExt;
 use url::Url;
 
@@ -121,13 +121,12 @@ fn receive(app: &tauri::AppHandle, urls: Vec<Url>) {
                 .lock()
                 .map_err(|_| CommandError::new("TOURNAMENT_LINK_STATE", "唤起状态不可用"))?
                 .receive(reference);
-            app.emit_to("main", "tournament-pool-open", &link)
-                .map_err(crate::shell::window_error)?;
+            opp_core::emit_to("main", "tournament-pool-open", &link);
             Ok(())
         })();
         if finish_span(span, result).is_ok() {
             let app = app.clone();
-            tauri::async_runtime::spawn(async move {
+            opp_core::runtime::spawn(async move {
                 let state = app.state::<AppState>();
                 let mini = state.music.snapshot().is_ok_and(|snapshot| snapshot.mini);
                 if (mini || app.get_webview_window("main").is_none())

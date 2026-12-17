@@ -20,7 +20,7 @@ use std::{
 use rayon::prelude::*;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Emitter, State};
+use tauri::State;
 use walkdir::WalkDir;
 
 use crate::{
@@ -112,7 +112,6 @@ struct LazerFile {
 /// 前端输入在命令层反序列化；失败统一通过 `CommandResult` 返回可展示的原因。
 pub async fn dedupe_lazer_files(
     dry_run: bool,
-    app: AppHandle,
     state: State<'_, AppState>,
 ) -> CommandResult<LazerDedupeResult> {
     RUNNING
@@ -122,7 +121,7 @@ pub async fn dedupe_lazer_files(
     CANCELLED.store(false, Ordering::Relaxed);
     let service = Arc::clone(&state.local_analysis);
     let emit = Arc::new(move |progress: LazerDedupeProgress| {
-        let _ = app.emit("lazer-dedupe-progress", progress);
+        opp_core::emit("lazer-dedupe-progress", &progress);
     });
     crate::infrastructure::tasks::background("tools", move || {
         let _guard = guard;

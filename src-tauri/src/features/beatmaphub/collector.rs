@@ -12,7 +12,6 @@ use std::{
 use chrono::{DateTime, TimeZone, Utc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
 
 use crate::{
     error::{CommandError, CommandResult},
@@ -354,19 +353,17 @@ impl OsuCollectorClient {
     /// 写入失败时回滚删除新建的收藏夹。
     pub async fn import(
         &self,
-        app: &AppHandle,
         state: &AppState,
         collection_id: i64,
     ) -> CommandResult<ImportResult> {
         let span = global()
             .map(|logger| logger.operation("osu_collector", format!("import:{collection_id}")));
-        let result = self.import_inner(app, state, collection_id).await;
+        let result = self.import_inner(state, collection_id).await;
         finish_span(span, result)
     }
 
     async fn import_inner(
         &self,
-        app: &AppHandle,
         state: &AppState,
         collection_id: i64,
     ) -> CommandResult<ImportResult> {
@@ -404,9 +401,9 @@ impl OsuCollectorClient {
             page_index += 1;
             candidates.extend(page.beatmaps.iter().map(ApiBeatmap::to_candidate));
             // 进度事件发送失败静默忽略，不影响导入本身。
-            let _ = app.emit(
+            opp_core::emit(
                 "collector-import-progress",
-                CollectorImportProgress {
+                &CollectorImportProgress {
                     collection_id,
                     page: page_index,
                     beatmaps: candidates.len(),

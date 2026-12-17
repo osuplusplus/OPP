@@ -15,7 +15,7 @@ use reqwest::header::{ACCEPT, CACHE_CONTROL};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, State};
 use tokio::{fs, io::AsyncWriteExt};
 
 use crate::{
@@ -504,21 +504,14 @@ pub async fn download_and_install_update(
     remove_file_if_exists(&partial).await?;
     remove_file_if_exists(&paths.staged).await?;
 
-    let downloaded =
-        match download_asset(&app, &client, &download_url, &partial, expected_sha256).await {
-            Ok(downloaded) => downloaded,
-            Err(error) => {
-                let _ = fs::remove_file(&partial).await;
-                return Err(error);
-            }
-        };
-    emit_progress(
-        &app,
-        "preparing",
-        downloaded,
-        downloaded,
-        "正在准备替换程序文件",
-    );
+    let downloaded = match download_asset(&client, &download_url, &partial, expected_sha256).await {
+        Ok(downloaded) => downloaded,
+        Err(error) => {
+            let _ = fs::remove_file(&partial).await;
+            return Err(error);
+        }
+    };
+    emit_progress("preparing", downloaded, downloaded, "正在准备替换程序文件");
 
     if let Err(error) = fs::rename(&partial, &paths.staged).await {
         let _ = fs::remove_file(&partial).await;
@@ -535,7 +528,6 @@ pub async fn download_and_install_update(
         ));
     }
     emit_progress(
-        &app,
         "restarting",
         downloaded,
         downloaded,
@@ -548,7 +540,6 @@ pub async fn download_and_install_update(
 /// 流式下载更新包到 `.part` 文件：边下边算 SHA256、双重限制大小、
 /// 节流推送进度，完成后校验哈希是否与清单一致。
 async fn download_asset(
-    app: &AppHandle,
     client: &reqwest::Client,
     url: &str,
     destination: &Path,
@@ -574,7 +565,7 @@ async fn download_asset(
             "更新包大小超出允许范围",
         ));
     }
-    emit_progress(app, "downloading", 0, total_bytes, "正在下载新版本");
+    emit_progress("downloading", 0, total_bytes, "正在下载新版本");
 
     let mut file = fs::File::create(destination).await.map_err(|error| {
         CommandError::new(
@@ -604,13 +595,7 @@ async fn download_asset(
         if (total_bytes > 0 && downloaded == total_bytes)
             || last_progress.elapsed() >= Duration::from_millis(100)
         {
-            emit_progress(
-                app,
-                "downloading",
-                downloaded,
-                total_bytes,
-                "正在下载新版本",
-            );
+            emit_progress("downloading", downloaded, total_bytes, "正在下载新版本");
             last_progress = Instant::now();
         }
     }
@@ -635,7 +620,6 @@ async fn download_asset(
     }
     // 服务端未返回 Content-Length 时也补发一次最终进度。
     emit_progress(
-        app,
         "downloading",
         downloaded,
         if total_bytes > 0 {
@@ -649,16 +633,10 @@ async fn download_asset(
 }
 
 /// 向前端发射一次进度事件；发射失败仅忽略，不打断下载流程。
-fn emit_progress(
-    app: &AppHandle,
-    phase: &str,
-    downloaded_bytes: u64,
-    total_bytes: u64,
-    message: &str,
-) {
-    let _ = app.emit(
+fn emit_progress(phase: &str, downloaded_bytes: u64, total_bytes: u64, message: &str) {
+    opp_core::emit(
         UPDATE_PROGRESS_EVENT,
-        UpdateProgress {
+        &UpdateProgress {
             phase: phase.into(),
             downloaded_bytes,
             total_bytes,

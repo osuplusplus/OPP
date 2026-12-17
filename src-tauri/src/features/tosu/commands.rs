@@ -94,18 +94,11 @@ fn current_status(state: &AppState, settings: &AppSettings, api_reachable: bool)
 /// 供前端调用的 Tauri 命令：读取当前状态或详情。
 /// 前端输入在命令层反序列化；失败统一通过 `CommandResult` 返回可展示的原因。
 /// API 可达时顺带拉起实时 WebSocket 连接，保证状态页一打开就有数据流。
-pub async fn get_tosu_status(
-    state: State<'_, AppState>,
-    app: AppHandle,
-) -> CommandResult<TosuStatus> {
+pub async fn get_tosu_status(state: State<'_, AppState>) -> CommandResult<TosuStatus> {
     let settings = settings(&state)?;
     let reachable = api_reachable(&settings.tosu_api_base_url).await;
     if reachable {
-        service::ensure_live_connection(
-            state.tosu.clone(),
-            settings.tosu_api_base_url.clone(),
-            app,
-        );
+        service::ensure_live_connection(state.tosu.clone(), settings.tosu_api_base_url.clone());
     }
     Ok(current_status(&state, &settings, reachable))
 }
@@ -161,17 +154,16 @@ pub fn start_tosu(state: State<'_, AppState>, app: AppHandle) -> CommandResult<(
 /// 超时只记录日志不报错。
 pub fn start_managed_tosu(state: &AppState, app: AppHandle) -> CommandResult<()> {
     let settings = settings(state)?;
-    service::start(state.tosu.clone(), &settings, app.clone())?;
+    service::start(state.tosu.clone(), &settings)?;
     let runtime = state.tosu.clone();
     let base = settings.tosu_api_base_url;
-    tauri::async_runtime::spawn(async move {
+    opp_core::runtime::spawn(async move {
         for _ in 0..30 {
             if api_reachable(&base).await {
                 match crate::features::obs::refresh_selected(&app.state::<AppState>()).await {
-                    Ok(result) => service::log_system(&runtime, &app, result.message),
+                    Ok(result) => service::log_system(&runtime, result.message),
                     Err(error) => service::log_system(
                         &runtime,
-                        &app,
                         format!("OBS 浏览器源刷新失败：{}", error.message),
                     ),
                 }
@@ -179,11 +171,7 @@ pub fn start_managed_tosu(state: &AppState, app: AppHandle) -> CommandResult<()>
             }
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
-        service::log_system(
-            &runtime,
-            &app,
-            "tosu 未在 15 秒内就绪，已跳过 OBS 浏览器源刷新",
-        );
+        service::log_system(&runtime, "tosu 未在 15 秒内就绪，已跳过 OBS 浏览器源刷新");
     });
     Ok(())
 }
@@ -191,10 +179,10 @@ pub fn start_managed_tosu(state: &AppState, app: AppHandle) -> CommandResult<()>
 #[tauri::command]
 /// 供前端调用的 Tauri 命令：停止受应用管理的服务。
 /// 前端输入在命令层反序列化；失败统一通过 `CommandResult` 返回可展示的原因。
-pub async fn stop_tosu(state: State<'_, AppState>, app: AppHandle) -> CommandResult<()> {
+pub async fn stop_tosu(state: State<'_, AppState>) -> CommandResult<()> {
     // 回收托管子进程时避免阻塞 UI。
     let runtime = state.tosu.clone();
-    tauri::async_runtime::spawn_blocking(move || service::stop(&runtime, &app))
+    opp_core::runtime::spawn_blocking(move || service::stop(&runtime))
         .await
         .map_err(|_| CommandError::new("TOSU_STOP_FAILED", "终止 tosu 的任务异常退出"))?
 }

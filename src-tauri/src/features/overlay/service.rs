@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, WebviewUrl, WebviewWindow,
+    AppHandle, LogicalSize, Manager, Monitor, PhysicalPosition, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
 };
 
@@ -270,7 +270,7 @@ fn apply_mode(app: &AppHandle, mode: OverlayMode) -> CommandResult<()> {
             window.hide().map_err(crate::shell::window_error)?;
         }
     }
-    let _ = app.emit(OVERLAY_MODE_EVENT, mode.as_str());
+    opp_core::emit(OVERLAY_MODE_EVENT, mode.as_str());
     Ok(())
 }
 
@@ -366,7 +366,7 @@ pub fn hide_overlay(app: &AppHandle) -> CommandResult<()> {
             *mode = OverlayMode::Hidden;
         }
         window.hide().map_err(crate::shell::window_error)?;
-        let _ = app.emit(OVERLAY_MODE_EVENT, "hidden");
+        opp_core::emit(OVERLAY_MODE_EVENT, "hidden");
     }
     Ok(())
 }

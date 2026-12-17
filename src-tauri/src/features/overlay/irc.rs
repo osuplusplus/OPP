@@ -16,7 +16,7 @@ use std::{
 };
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tokio::io::AsyncBufReadExt;
 
 use crate::{
@@ -410,7 +410,7 @@ pub fn set_mp(app: &AppHandle, phase: &str, title: &str, message: &str) {
     if let Ok(mut current) = runtime.mp.lock() {
         *current = info.clone();
     }
-    let _ = app.emit("overlay-mp-activity", info);
+    opp_core::emit("overlay-mp-activity", &info);
 }
 
 /// 记录聊天消息：写入运行时缓冲、广播 `overlay-chat-message` 事件，并按需
@@ -425,13 +425,13 @@ fn record_chat_message(app: &AppHandle, channel: &str, nick: String, text: Strin
     };
     let entry = log.push(channel, nick, text.clone(), system, ts_ms);
     drop(log);
-    let _ = app.emit("overlay-chat-message", &entry);
+    opp_core::emit("overlay-chat-message", &entry);
 
     // 自动翻译是慢路径（外部 HTTP/LLM），独立任务执行，译文稍后回填。
     let entry_id = entry.id;
     let channel = channel.to_owned();
     let app = app.clone();
-    tauri::async_runtime::spawn(async move {
+    opp_core::runtime::spawn(async move {
         let state = app.state::<AppState>();
         let Some(translation) =
             crate::features::translation::service::translate_incoming(&state, &text).await
@@ -445,9 +445,9 @@ fn record_chat_message(app: &AppHandle, channel: &str, nick: String, text: Strin
             .map(|mut log| log.set_translation(entry_id, translation.clone()))
             .unwrap_or(false);
         if updated {
-            let _ = app.emit(
+            opp_core::emit(
                 "overlay-chat-updated",
-                serde_json::json!({
+                &serde_json::json!({
                     "id": entry_id,
                     "channel": channel,
                     "translation": translation,
@@ -476,7 +476,7 @@ pub fn ensure_irc_connection(app: &AppHandle) {
         status.message = String::new();
     });
     let app = app.clone();
-    tauri::async_runtime::spawn(async move {
+    opp_core::runtime::spawn(async move {
         let runtime = app.state::<AppState>().overlay.clone();
         let mut backoff = RECONNECT_MIN;
         loop {
@@ -639,7 +639,7 @@ async fn run_irc_session(
                     Some(IrcEvent::BeatmapChanged(beatmap_id)) => {
                         // 补缺含 API 查询与下载，派发独立任务避免阻塞读循环。
                         let app = app.clone();
-                        tauri::async_runtime::spawn(async move {
+                        opp_core::runtime::spawn(async move {
                             handle_beatmap(app, beatmap_id).await;
                         });
                     }
@@ -755,7 +755,7 @@ async fn handle_beatmap(app: AppHandle, beatmap_id: u64) {
     let local = state.local_analysis.clone();
     let id = beatmap_id as i32;
     let presence =
-        tauri::async_runtime::spawn_blocking(move || local.beatmap_presence(vec![id], None))
+        opp_core::runtime::spawn_blocking(move || local.beatmap_presence(vec![id], None))
             .await
             .ok()
             .and_then(|result| result.ok())

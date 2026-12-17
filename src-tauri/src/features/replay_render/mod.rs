@@ -2,7 +2,7 @@
 //! 进度，把状态变化以 `ordr-render-progress` 事件推送给前端。
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::State;
 
 use rosu_render::{
     OrdrClient, OrdrWebsocket,
@@ -305,26 +305,23 @@ fn verification(request: &ReplayRenderRequest) -> CommandResult<Option<Verificat
 }
 
 /// 向前端广播一次渲染进度事件；失败静默忽略（监听端可能已关闭）。
-fn emit(app: &AppHandle, event: ReplayRenderProgress) {
-    let _ = app.emit("ordr-render-progress", event);
+fn emit(event: ReplayRenderProgress) {
+    opp_core::emit("ordr-render-progress", &event);
 }
 
 /// 后台监听 o!rdr WebSocket，把匹配 `render_id` 的进度/完成/失败事件
 /// 转发给前端；连接或读取出错以 `monitor_error` 收尾该任务的通知。
-fn monitor_render(app: AppHandle, render_id: u32) {
-    tauri::async_runtime::spawn(async move {
+fn monitor_render(render_id: u32) {
+    opp_core::runtime::spawn(async move {
         let mut socket = match OrdrWebsocket::connect().await {
             Ok(socket) => socket,
             Err(error) => {
-                emit(
-                    &app,
-                    ReplayRenderProgress {
-                        render_id,
-                        status: "monitor_error".into(),
-                        description: format!("无法连接 o!rdr 进度通道：{error}"),
-                        video_url: None,
-                    },
-                );
+                emit(ReplayRenderProgress {
+                    render_id,
+                    status: "monitor_error".into(),
+                    description: format!("无法连接 o!rdr 进度通道：{error}"),
+                    video_url: None,
+                });
                 return;
             }
         };
@@ -332,15 +329,12 @@ fn monitor_render(app: AppHandle, render_id: u32) {
             let raw = match socket.next_event().await {
                 Ok(event) => event,
                 Err(error) => {
-                    emit(
-                        &app,
-                        ReplayRenderProgress {
-                            render_id,
-                            status: "monitor_error".into(),
-                            description: format!("进度通道中断：{error}"),
-                            video_url: None,
-                        },
-                    );
+                    emit(ReplayRenderProgress {
+                        render_id,
+                        status: "monitor_error".into(),
+                        description: format!("进度通道中断：{error}"),
+                        video_url: None,
+                    });
                     return;
                 }
             };
@@ -349,38 +343,31 @@ fn monitor_render(app: AppHandle, render_id: u32) {
             };
             // 同一条 WebSocket 上会有其他任务的事件，按 render_id 过滤。
             match event {
-                Event::RenderProgress(value) if value.render_id == render_id => emit(
-                    &app,
-                    ReplayRenderProgress {
+                Event::RenderProgress(value) if value.render_id == render_id => {
+                    emit(ReplayRenderProgress {
                         render_id,
                         status: "rendering".into(),
                         description: format!("{} · {}", value.progress, value.description),
                         video_url: None,
-                    },
-                ),
+                    })
+                }
                 Event::RenderDone(value) if value.render_id == render_id => {
-                    emit(
-                        &app,
-                        ReplayRenderProgress {
-                            render_id,
-                            status: "completed".into(),
-                            description: "视频已生成，可打开或复制链接".into(),
-                            video_url: Some(value.video_url.into()),
-                        },
-                    );
+                    emit(ReplayRenderProgress {
+                        render_id,
+                        status: "completed".into(),
+                        description: "视频已生成，可打开或复制链接".into(),
+                        video_url: Some(value.video_url.into()),
+                    });
                     let _ = socket.disconnect().await;
                     return;
                 }
                 Event::RenderFailed(value) if value.render_id == render_id => {
-                    emit(
-                        &app,
-                        ReplayRenderProgress {
-                            render_id,
-                            status: "failed".into(),
-                            description: value.error_message.into(),
-                            video_url: None,
-                        },
-                    );
+                    emit(ReplayRenderProgress {
+                        render_id,
+                        status: "failed".into(),
+                        description: value.error_message.into(),
+                        video_url: None,
+                    });
                     let _ = socket.disconnect().await;
                     return;
                 }
@@ -397,7 +384,6 @@ fn monitor_render(app: AppHandle, render_id: u32) {
 /// 前端输入在命令层反序列化；失败统一通过 `CommandResult` 返回可展示的原因。
 pub async fn submit_replay_render(
     request: ReplayRenderRequest,
-    app: AppHandle,
     state: State<'_, AppState>,
 ) -> CommandResult<ReplayRenderJob> {
     let username = request.username.trim();
@@ -467,15 +453,12 @@ pub async fn submit_replay_render(
         status: "queued".into(),
         description: "已加入 o!rdr 队列，正在连接进度通道".into(),
     };
-    emit(
-        &app,
-        ReplayRenderProgress {
-            render_id: job.render_id,
-            status: job.status.clone(),
-            description: job.description.clone(),
-            video_url: None,
-        },
-    );
-    monitor_render(app, job.render_id);
+    emit(ReplayRenderProgress {
+        render_id: job.render_id,
+        status: job.status.clone(),
+        description: job.description.clone(),
+        video_url: None,
+    });
+    monitor_render(job.render_id);
     Ok(job)
 }

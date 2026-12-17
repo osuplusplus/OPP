@@ -1,7 +1,7 @@
 //! osu! OAuth 授权码登录：在本机 42831 端口接收浏览器回调，以随机 `state` 防 CSRF，
 //! 授权码就地换取令牌并写入系统凭据存储。
 use chrono::{Duration as ChronoDuration, Utc};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -63,7 +63,7 @@ pub async fn begin(app: AppHandle) -> CommandResult<PendingOAuth> {
     let app_for_task = app.clone();
     let session_state = csrf_state.clone();
     // 后台等待浏览器回调，结果通过 `oauth-result` 事件推送给前端。
-    tauri::async_runtime::spawn(async move {
+    opp_core::runtime::spawn(async move {
         let result = wait_for_callback(
             app_for_task.clone(),
             listener,
@@ -83,7 +83,7 @@ pub async fn begin(app: AppHandle) -> CommandResult<PendingOAuth> {
                 message: error.message,
             },
         };
-        let _ = app_for_task.emit("oauth-result", event);
+        opp_core::emit("oauth-result", &event);
 
         let state = app_for_task.state::<AppState>();
         // 仅当仍是同一会话时才清理，避免误清后续新会话写入的 state。

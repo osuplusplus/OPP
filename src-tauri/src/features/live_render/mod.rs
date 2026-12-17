@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, TryRecvError, channel};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
+use tauri::AppHandle;
 use tauri::Manager;
-use tauri::{AppHandle, Emitter};
 
 // 窗口 surface 直渲(blit 管线)由 osu-replay-render 库提供,
 // 这里不再自带 wgpu 依赖。
@@ -1034,9 +1034,9 @@ impl Session {
         } else {
             false
         };
-        let _ = self.app.emit(
+        opp_core::emit(
             "live-render-time",
-            LiveRenderState {
+            &LiveRenderState {
                 active: true,
                 playing: self.playing,
                 time_ms: t,
@@ -1065,19 +1065,18 @@ fn panic_msg(panic: &(dyn std::any::Any + Send)) -> String {
 fn cleanup_session(session: &mut Option<Session>) {
     ACTIVE.store(false, Ordering::Release);
     if let Some(mut s) = session.take() {
-        let app = s.app.clone();
         eprintln!("live_render: 清理异常会话(停播 + 销毁渲染后端)");
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             s.audio_stop();
             s.backend.destroy(&s.app);
         }));
-        let _ = app.emit(
+        opp_core::emit(
             "live-render-error",
             "渲染器异常(常见原因:图集超出 GPU 纹理尺寸限制/驱动错误)。已清理,请重新打开预览或换用更小的皮肤。",
         );
-        let _ = app.emit(
+        opp_core::emit(
             "live-render-time",
-            LiveRenderState {
+            &LiveRenderState {
                 active: false,
                 playing: false,
                 time_ms: 0.0,
@@ -1212,9 +1211,9 @@ fn worker(rx: std::sync::mpsc::Receiver<Cmd>) {
                 // with audio-only playback until the next seek.
                 s.dirty = !s.draw_frame();
             } else if s.playing && s.last_emit.elapsed() >= Duration::from_millis(100) {
-                let _ = s.app.emit(
+                opp_core::emit(
                     "live-render-time",
-                    LiveRenderState {
+                    &LiveRenderState {
                         active: true,
                         playing: true,
                         time_ms: s.t,
@@ -1290,9 +1289,9 @@ fn handle_cmd(cmd: Cmd, session: &mut Option<Session>) {
                 Ok(mut s) => {
                     let duration = s.duration;
                     let t0 = s.t;
-                    let _ = app.emit(
+                    opp_core::emit(
                         "live-render-time",
-                        LiveRenderState {
+                        &LiveRenderState {
                             active: true,
                             playing: false,
                             time_ms: t0,
@@ -1410,9 +1409,9 @@ fn handle_cmd(cmd: Cmd, session: &mut Option<Session>) {
                 // 缓冲(数十 MB memcpy)再入队,这些耗时不计入回放时
                 // 间轴,否则时间轴先跑 δ、BGM 落后 δ,音效相对偏早。
                 s.clock = Instant::now();
-                let _ = s.app.emit(
+                opp_core::emit(
                     "live-render-time",
-                    LiveRenderState {
+                    &LiveRenderState {
                         active: true,
                         playing: true,
                         time_ms: s.t,
@@ -1425,9 +1424,9 @@ fn handle_cmd(cmd: Cmd, session: &mut Option<Session>) {
             if let Some(s) = session.as_mut() {
                 s.playing = false;
                 s.audio_pause();
-                let _ = s.app.emit(
+                opp_core::emit(
                     "live-render-time",
-                    LiveRenderState {
+                    &LiveRenderState {
                         active: true,
                         playing: false,
                         time_ms: s.t,
@@ -1652,17 +1651,17 @@ fn handle_cmd(cmd: Cmd, session: &mut Option<Session>) {
                         if let Err(panic) = built {
                             let msg = panic_msg(panic.as_ref());
                             eprintln!("live_render: 皮肤热切换 panic: {msg}");
-                            let _ = s.app.emit(
+                            opp_core::emit(
                                 "live-render-skin-error",
-                                format!("皮肤切换失败({msg}),已保留当前皮肤"),
+                                &format!("皮肤切换失败({msg}),已保留当前皮肤"),
                             );
                         }
                     }
                     Err(e) => {
                         eprintln!("live_render: 皮肤加载失败({e}),保留当前皮肤");
-                        let _ = s.app.emit(
+                        opp_core::emit(
                             "live-render-skin-error",
-                            format!("皮肤加载失败:{e}(已保留当前皮肤)"),
+                            &format!("皮肤加载失败:{e}(已保留当前皮肤)"),
                         );
                     }
                 }
@@ -1726,9 +1725,9 @@ fn handle_cmd(cmd: Cmd, session: &mut Option<Session>) {
                         if let Err(panic) = built {
                             let msg = panic_msg(panic.as_ref());
                             eprintln!("live_render: 背景图集重建 panic: {msg}");
-                            let _ = s.app.emit(
+                            opp_core::emit(
                                 "live-render-skin-error",
-                                format!("背景图集重建失败({msg}),已保留当前画面"),
+                                &format!("背景图集重建失败({msg}),已保留当前画面"),
                             );
                         }
                     }
@@ -2606,7 +2605,6 @@ fn live_render_check_ffmpeg_blocking(
 /// 进度经 `live-render-export` 事件推送。
 #[tauri::command(async)]
 pub fn live_render_export(
-    app: AppHandle,
     state: tauri::State<'_, crate::state::AppState>,
     beatmap_path: String,
     replay_path: String,
@@ -2627,14 +2625,7 @@ pub fn live_render_export(
             // 兜底:导出中的 wgpu/驱动 panic 不能让线程无声死掉(命令端
             // 只能靠超时发现);捕获后照常复位状态并回传错误。
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                run_export(
-                    &app,
-                    &ffmpeg,
-                    &beatmap_path,
-                    &replay_path,
-                    &options,
-                    &params,
-                )
+                run_export(&ffmpeg, &beatmap_path, &replay_path, &options, &params)
             }))
             .unwrap_or_else(|panic| {
                 let msg = panic_msg(panic.as_ref());
@@ -2738,7 +2729,6 @@ fn ffmpeg_encoder_args(encoder: &str, quality: u32) -> (&'static str, Vec<String
 /// 纯视频临时 mp4 → 可选第二遍 ffmpeg 混入 BGM/音效轨。帧时间轴、
 /// 音量与 rate mod 处理均与桌面 CLI 导出同语义。
 fn run_export(
-    app: &AppHandle,
     ffmpeg: &std::path::Path,
     beatmap_path: &str,
     replay_path: &str,
@@ -2748,9 +2738,9 @@ fn run_export(
     use std::io::Write;
     use std::sync::atomic::Ordering;
     let emit = |phase: &'static str, frame: u32, total: u32, message: String| {
-        let _ = app.emit(
+        opp_core::emit(
             "live-render-export",
-            ExportProgress {
+            &ExportProgress {
                 phase,
                 frame,
                 total,

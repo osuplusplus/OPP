@@ -1,6 +1,8 @@
 //! 图池功能测试：URI 解析边界、rino/standard 两种格式校验、收件箱行为与收藏夹同步语义。
 use serde_json::{Value, json};
 
+use crate::domain::CATEGORIES;
+
 use super::{models::*, rino, service, uri};
 
 fn reference() -> TournamentPoolRef {

@@ -46,7 +46,7 @@ pub struct PoolSlot {
     pub beatmap_id: i32,
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mods: Option<Vec<crate::features::tournament_pools::TournamentMod>>,
+    pub mods: Option<Vec<crate::domain::TournamentMod>>,
     pub selected_by: String,
     pub comment: String,
     /// 是否自定义谱位（来自图池提供方标记）。
@@ -66,11 +66,11 @@ pub struct PoolSlot {
 /// 比赛池在收藏夹中的快照：来源引用、赛事信息与全部谱位。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PoolSnapshot {
-    pub reference: crate::features::tournament_pools::TournamentPoolRef,
+    pub reference: crate::domain::TournamentPoolRef,
     #[serde(default)]
     pub title: String,
     #[serde(default, flatten)]
-    pub info: crate::features::tournament_pools::TournamentInfo,
+    pub info: crate::domain::TournamentInfo,
     pub slots: Vec<PoolSlot>,
 }
 
@@ -532,7 +532,7 @@ mod tests {
                 PoolSnapshot {
                     title: String::new(),
                     info: Default::default(),
-                    reference: crate::features::tournament_pools::TournamentPoolRef {
+                    reference: crate::domain::TournamentPoolRef {
                         url: None,
                         pool_id: None,
                         provider: "rino".into(),

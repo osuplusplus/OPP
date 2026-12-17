@@ -5,11 +5,8 @@ use std::{
     fs,
 };
 
-use md5::{Digest, Md5};
-
 use super::*;
 use super::{
-    downloads::parse_archive_beatmap,
     service::{LocalPresenceCacheEntry, cached_local_presence, candidate_to_entry},
     share::{SharePayload, decode_share, encode_share},
     stable::{
@@ -254,52 +251,6 @@ fn compact_share_preserves_online_difficulty_ids() {
     let decoded = decode_share(&encode_share(&payload).unwrap()).unwrap();
     assert_eq!(decoded.entries[0].beatmap_id, Some(1_234_567));
     assert_eq!(decoded.entries[0].beatmapset_id, Some(765_432));
-}
-
-/// 下载的 .osu 元数据应产出完整候选（含内容 MD5 checksum 与 Unicode 标题）。
-#[test]
-fn downloaded_beatmap_metadata_supplies_collection_checksum() {
-    let bytes = br#"osu file format v14
-
-[General]
-Mode:3
-
-[Metadata]
-Title:Test Song
-TitleUnicode:Unicode Title
-Artist:Test Artist
-Creator:Mapper
-Version:Another
-BeatmapID:456
-BeatmapSetID:123
-"#;
-    let (beatmap_id, parsed) = parse_archive_beatmap(bytes);
-    assert_eq!(beatmap_id, Some(456));
-    assert_eq!(parsed.beatmapset_id, Some(123));
-    assert_eq!(parsed.ruleset.as_deref(), Some("mania"));
-    assert_eq!(parsed.title, "Unicode Title");
-    assert_eq!(parsed.difficulty_name, "Another");
-    assert_eq!(parsed.checksum, format!("{:x}", Md5::digest(bytes)));
-}
-
-/// 2014 前的老 .osu 元数据没有任何 ID 字段：难度 ID 解析为 None，
-/// 但标题/难度名/MD5 仍可用于条目回填。
-#[test]
-fn legacy_beatmap_without_ids_still_supplies_title_and_checksum() {
-    let bytes = br#"osu file format v5
-
-[Metadata]
-Title:Mythologia's End
-Artist:Hatsune Miku
-Creator:val0108
-Version:Myth0108ia
-"#;
-    let (beatmap_id, parsed) = parse_archive_beatmap(bytes);
-    assert_eq!(beatmap_id, None);
-    assert_eq!(parsed.beatmapset_id, None);
-    assert_eq!(parsed.title, "Mythologia's End");
-    assert_eq!(parsed.difficulty_name, "Myth0108ia");
-    assert_eq!(parsed.checksum, format!("{:x}", Md5::digest(bytes)));
 }
 
 /// 仅有线上 checksum 的候选不得被误标为本地已解析。
@@ -731,7 +682,7 @@ async fn stable_refresh_preview_and_apply_mirror_game_side() {
 }
 
 /// 构造含给定收藏夹的 collection.db 并写入 stable 来源目录。
-fn write_stable_db_file(source: &std::path::Path, folders: Vec<StableCollection>) {
+pub(crate) fn write_stable_db_file(source: &std::path::Path, folders: Vec<StableCollection>) {
     fs::write(
         source.join("collection.db"),
         encode_stable_db(&StableDb {
@@ -754,7 +705,7 @@ fn stable_db_names(source: &std::path::Path) -> Vec<String> {
 }
 
 /// 准备好 stable 来源（含 Songs）并完成一次读取导入的应用状态。
-async fn stable_state_with_db(
+pub(crate) async fn stable_state_with_db(
     directory: &std::path::Path,
     source: &std::path::Path,
     folders: Vec<StableCollection>,
@@ -1411,158 +1362,4 @@ fn lazer_export_includes_non_synced_pools_and_lazer_folders_when_selected() {
     assert_eq!(export_db.folders[1].name, "lazer 跨机迁移");
     assert!(checksums.contains("11111111111111111111111111111111"));
     assert!(checksums.contains("22222222222222222222222222222222"));
-}
-
-/// 批量导入按实际解压字节的累计预算干净停止：预算耗尽后剩余曲包不处理、
-/// 不留半成品目录；正常预算下全部导入；已解压谱面集在续传时被跳过。
-#[tokio::test]
-async fn import_batch_stops_cleanly_at_cumulative_budget() {
-    let data = tempfile::tempdir().unwrap();
-    let source = tempfile::tempdir().unwrap();
-    let state = stable_state_with_db(data.path(), source.path(), vec![]).await;
-    let make_osz = |set_id: i32| {
-        let path = data.path().join(format!("{set_id} Set.osz"));
-        let mut archive = zip::ZipWriter::new(fs::File::create(&path).unwrap());
-        archive
-            .start_file("chart.osu", zip::write::SimpleFileOptions::default())
-            .unwrap();
-        std::io::Write::write_all(
-            &mut archive,
-            format!("osu file format v14\n[Metadata]\nTitle:Set\nBeatmapID:{set_id}01\nBeatmapSetID:{set_id}\n").as_bytes(),
-        )
-        .unwrap();
-        archive
-            .start_file("audio.mp3", zip::write::SimpleFileOptions::default())
-            .unwrap();
-        std::io::Write::write_all(&mut archive, b"fake-mp3-bytes").unwrap();
-        archive.finish().unwrap();
-        path.to_string_lossy().into_owned()
-    };
-    let paths = vec![make_osz(700001), make_osz(700002)];
-    let cancel = std::sync::atomic::AtomicBool::new(false);
-    let songs = source.path().join("Songs");
-    let song_names = || -> Vec<String> {
-        fs::read_dir(&songs)
-            .unwrap()
-            .filter_map(Result::ok)
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .collect()
-    };
-
-    // 预算为 1 字节：任何包都放不下第一个文件，全部按单个失败记录，
-    // 且不留下 .opp- 半成品目录。
-    let (handled, failures) =
-        downloads::import_archives_with_budget(&state, &paths, &cancel, 1).unwrap();
-    assert_eq!(handled, 0);
-    assert_eq!(failures.len(), 2);
-    assert!(song_names().iter().all(|name| !name.starts_with(".opp-")));
-    assert!(song_names().iter().all(|name| !name.starts_with("7000")));
-
-    // 恰好差一个字节才够两包（每张 .osu 预读和解压各一次）。
-    let chart_bytes =
-        b"osu file format v14\n[Metadata]\nTitle:Set\nBeatmapID:70000101\nBeatmapSetID:700001\n"
-            .len() as u64;
-    let per_set = chart_bytes * 2 + b"fake-mp3-bytes".len() as u64;
-    let (handled, failures) =
-        downloads::import_archives_with_budget(&state, &paths, &cancel, per_set * 2 - 1).unwrap();
-    assert_eq!(handled, 1);
-    assert_eq!(failures.len(), 1);
-    assert!(failures[0].contains("700002"));
-    let names = song_names();
-    assert_eq!(names.len(), 1);
-    assert!(names[0].starts_with("700001"));
-
-    // 正常预算：两个曲包都导入成功。
-    let (handled, failures) =
-        downloads::import_archives_with_budget(&state, &paths, &cancel, 1024 * 1024).unwrap();
-    assert_eq!(handled, 2);
-    assert!(failures.is_empty());
-    let names = song_names();
-    assert!(names.iter().any(|name| name.starts_with("700001")));
-    assert!(names.iter().any(|name| name.starts_with("700002")));
-
-    // 预算为 0：未处理任何包即干净停止，且已导入内容不受影响。
-    let (handled, failures) =
-        downloads::import_archives_with_budget(&state, &paths, &cancel, 0).unwrap();
-    assert_eq!(handled, 0);
-    assert_eq!(failures.len(), 1);
-    assert!(failures[0].contains("累计展开体积上限"));
-    let names_after = song_names();
-    assert_eq!(names_after.len(), names.len());
-}
-
-#[tokio::test]
-async fn import_batch_charges_failed_extraction_and_previews() {
-    let data = tempfile::tempdir().unwrap();
-    let source = tempfile::tempdir().unwrap();
-    let state = stable_state_with_db(data.path(), source.path(), vec![]).await;
-    let make_osz = |id: u32, entries: &[(&str, usize)]| {
-        let path = data.path().join(format!("{id}.osz"));
-        let mut archive = zip::ZipWriter::new(fs::File::create(&path).unwrap());
-        for &(name, size) in entries {
-            archive
-                .start_file(name, zip::write::SimpleFileOptions::default())
-                .unwrap();
-            std::io::Write::write_all(&mut archive, &vec![b'a'; size]).unwrap();
-        }
-        archive.finish().unwrap();
-        path.to_string_lossy().into_owned()
-    };
-    let cancel = std::sync::atomic::AtomicBool::new(false);
-    let songs = source.path().join("Songs");
-    // 首包在预读或解压中途失败，已读的 6 字节不能退还给需要 5 字节的次包。
-    for entries in [[("a.osu", 6), ("b.osu", 5)], [("a.mp3", 6), ("b.mp3", 5)]] {
-        let paths = [make_osz(701, &entries), make_osz(702, &[("c.mp3", 5)])];
-        let (handled, failures) =
-            downloads::import_archives_with_budget(&state, &paths, &cancel, 10).unwrap();
-        assert_eq!(handled, 0);
-        assert_eq!(failures.len(), 2);
-        assert!(failures.iter().all(|error| error.contains("累计展开体积")));
-        assert_eq!(fs::read_dir(&songs).unwrap().count(), 0);
-    }
-}
-
-/// 篡改中央目录，分别验证少报大小和读完才发现的 CRC 错误都会扣除已读字节。
-#[tokio::test]
-async fn import_batch_charges_corrupt_entry_streams() {
-    let data = tempfile::tempdir().unwrap();
-    let source = tempfile::tempdir().unwrap();
-    let state = stable_state_with_db(data.path(), source.path(), vec![]).await;
-    let cancel = std::sync::atomic::AtomicBool::new(false);
-    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    writer
-        .start_file("audio.mp3", zip::write::SimpleFileOptions::default())
-        .unwrap();
-    std::io::Write::write_all(&mut writer, b"123456").unwrap();
-    let valid = writer.finish().unwrap().into_inner();
-    let header = valid
-        .windows(4)
-        .position(|window| window == b"PK\x01\x02")
-        .unwrap();
-    let bad = data.path().join("703.osz");
-    let good = data.path().join("704.osz");
-    fs::write(&good, &valid).unwrap();
-    let paths = [
-        bad.to_string_lossy().into_owned(),
-        good.to_string_lossy().into_owned(),
-    ];
-    for offset in [24, 16] {
-        let mut corrupt = valid.clone();
-        if offset == 24 {
-            // 声明为 5，实际读到第 6 字节时失败。
-            corrupt[header + offset] = 5;
-        } else {
-            corrupt[header + offset] ^= 1;
-        }
-        fs::write(&bad, corrupt).unwrap();
-        let (handled, failures) =
-            downloads::import_archives_with_budget(&state, &paths, &cancel, 11).unwrap();
-        assert_eq!(handled, 0);
-        assert_eq!(failures.len(), 2);
-        assert!(failures[1].contains("累计展开体积"));
-        assert_eq!(
-            fs::read_dir(source.path().join("Songs")).unwrap().count(),
-            0
-        );
-    }
 }

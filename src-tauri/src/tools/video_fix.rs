@@ -19,7 +19,7 @@ use std::{
 };
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::State;
 use walkdir::WalkDir;
 
 use crate::{
@@ -137,7 +137,6 @@ pub async fn scan_osu_videos(
 /// 前端输入在命令层反序列化；失败统一通过 `CommandResult` 返回可展示的原因。
 pub async fn fix_osu_videos(
     root: Option<String>,
-    app: AppHandle,
     state: State<'_, AppState>,
 ) -> CommandResult<VideoFixResult> {
     RUNNING
@@ -160,7 +159,7 @@ pub async fn fix_osu_videos(
     }
     let service = Arc::clone(&state.local_analysis);
     let emit = Arc::new(move |progress: VideoFixProgress| {
-        let _ = app.emit("video-fix-progress", progress);
+        opp_core::emit("video-fix-progress", &progress);
     });
     crate::infrastructure::tasks::background("tools", move || {
         let _guard = guard;

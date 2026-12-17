@@ -237,27 +237,24 @@ pub async fn download_online_beatmapsets(
     }
 
     let total = items.len();
-    emit_progress(
-        &app,
-        BeatmapDownloadProgress {
-            phase: "started".into(),
-            total,
-            processed: 0,
-            completed: 0,
-            skipped: 0,
-            failed: 0,
-            current_beatmapset_id: None,
-            current_title: None,
-            message: Some(format!("准备下载 {total} 个谱面集")),
-            downloaded_bytes: 0,
-            total_bytes: None,
-            bytes_per_second: 0.0,
-            completed_paths: None,
-            destination: None,
-        },
-    );
+    emit_progress(BeatmapDownloadProgress {
+        phase: "started".into(),
+        total,
+        processed: 0,
+        completed: 0,
+        skipped: 0,
+        failed: 0,
+        current_beatmapset_id: None,
+        current_title: None,
+        message: Some(format!("准备下载 {total} 个谱面集")),
+        downloaded_bytes: 0,
+        total_bytes: None,
+        bytes_per_second: 0.0,
+        completed_paths: None,
+        destination: None,
+    });
 
-    let progress = |event| emit_progress(&app, event);
+    let progress = |event| emit_progress(event);
     let telemetry = super::batch::BatchTelemetry {
         progress: &progress,
         received: &AtomicU64::new(0),
@@ -268,32 +265,29 @@ pub async fn download_online_beatmapsets(
     let completed = result.completed;
     let skipped = result.skipped;
     let cancelled = result.cancelled;
-    emit_progress(
-        &app,
-        BeatmapDownloadProgress {
-            phase: if cancelled { "cancelled" } else { "finished" }.into(),
-            total,
-            processed: completed + skipped + result.failed,
-            completed,
-            skipped,
-            failed: result.failed,
-            current_beatmapset_id: None,
-            current_title: None,
-            message: Some(if cancelled {
-                "下载任务已取消".into()
-            } else {
-                format!(
-                    "下载完成：成功 {}，跳过 {}，失败 {}",
-                    completed, skipped, result.failed
-                )
-            }),
-            downloaded_bytes: 0,
-            total_bytes: None,
-            bytes_per_second: 0.0,
-            completed_paths: Some(result.completed_paths.clone()),
-            destination: Some(result.destination.clone()),
-        },
-    );
+    emit_progress(BeatmapDownloadProgress {
+        phase: if cancelled { "cancelled" } else { "finished" }.into(),
+        total,
+        processed: completed + skipped + result.failed,
+        completed,
+        skipped,
+        failed: result.failed,
+        current_beatmapset_id: None,
+        current_title: None,
+        message: Some(if cancelled {
+            "下载任务已取消".into()
+        } else {
+            format!(
+                "下载完成：成功 {}，跳过 {}，失败 {}",
+                completed, skipped, result.failed
+            )
+        }),
+        downloaded_bytes: 0,
+        total_bytes: None,
+        bytes_per_second: 0.0,
+        completed_paths: Some(result.completed_paths.clone()),
+        destination: Some(result.destination.clone()),
+    });
 
     // 请求未显式指定时，回落到用户设置中的“下载后自动打开”。
     let open_after_download = request.open_after_download.unwrap_or_else(|| {
@@ -307,11 +301,10 @@ pub async fn download_online_beatmapsets(
         // stable 已配置：直接解压进 Songs（系统 .osz 关联可能指向别的客户端，
         // 且把文件参数塞给启动中的 osu! 会整批丢失）；未配置 stable（如 lazer
         // 用户）沿用系统关联逐个打开，lazer 的单实例导入本身可靠。
-        let stable_import =
-            crate::features::collections::downloads::import_archives_into_stable_songs(
-                &state,
-                &result.completed_paths,
-            );
+        let stable_import = crate::features::beatmap_import::import_archives_into_stable_songs(
+            &state,
+            &result.completed_paths,
+        );
         match stable_import {
             Ok(_) => {}
             Err(_) => {

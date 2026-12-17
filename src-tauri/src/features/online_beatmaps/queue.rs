@@ -28,7 +28,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 const MAX_COLLECTION_BATCH_SELECTION: usize = 2_000;
 
@@ -214,9 +214,9 @@ impl Queue {
     }
 }
 
-fn publish(app: &AppHandle, job: &mut DownloadJob) {
+fn publish(job: &mut DownloadJob) {
     job.sequence += 1;
-    let _ = app.emit("beatmap-download-job", &*job);
+    opp_core::emit("beatmap-download-job", &*job);
 }
 
 fn update(app: &AppHandle, id: u64, change: impl FnOnce(&mut DownloadJob)) {
@@ -225,7 +225,7 @@ fn update(app: &AppHandle, id: u64, change: impl FnOnce(&mut DownloadJob)) {
         && let Some(job) = queue.job(id)
     {
         change(&mut job.snapshot);
-        publish(app, &mut job.snapshot);
+        publish(&mut job.snapshot);
     }
 }
 
@@ -289,12 +289,12 @@ fn enqueue(app: &AppHandle, mut request: DownloadJobRequest) -> CommandResult<Do
         let start = !queue.running;
         queue.running = true;
         let job = queue.push(request, total, client, collection);
-        publish(app, &mut job.snapshot);
+        publish(&mut job.snapshot);
         let snapshot = job.snapshot.clone();
         (start, snapshot)
     };
     if start {
-        tauri::async_runtime::spawn(run_queue(app.clone()));
+        opp_core::runtime::spawn(run_queue(app.clone()));
     }
     Ok(snapshot)
 }
@@ -337,7 +337,7 @@ pub fn cancel_beatmap_download_job(app: AppHandle, id: u64) -> CommandResult<()>
         let mut queue = state.download_queue.lock()?;
         if queue.cancel(id)? {
             let job = queue.job(id).ok_or_else(job_missing)?;
-            publish(&app, &mut job.snapshot);
+            publish(&mut job.snapshot);
         }
         Ok(())
     })();
@@ -390,7 +390,7 @@ async fn run_queue(app: AppHandle) {
             let Some(job) = queue.take_next() else {
                 return;
             };
-            publish(&app, &mut job.snapshot);
+            publish(&mut job.snapshot);
             (job.snapshot.id, job.request.clone(), job.cancel.clone())
         };
         // A legacy IRC transfer that started before submission can finish normally.
@@ -523,7 +523,7 @@ async fn execute(
                     *scope = Some(items.iter().map(|item| item.beatmapset_id).collect());
                 }
                 job.snapshot.remaining_items = remaining;
-                publish(app, &mut job.snapshot);
+                publish(&mut job.snapshot);
             }
             let mut stable_root_for_cache = None;
             if !items.is_empty() {
@@ -738,7 +738,7 @@ pub(crate) fn complete_deferred_writes(app: &AppHandle, written: usize) {
             if job.snapshot.write_deferred {
                 job.snapshot.write_deferred = false;
                 job.snapshot.written_folders = Some(written);
-                publish(app, &mut job.snapshot);
+                publish(&mut job.snapshot);
             }
         }
     }

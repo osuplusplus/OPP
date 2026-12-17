@@ -28,7 +28,6 @@ use image::{ImageFormat, ImageReader, Limits, codecs::jpeg::JpegEncoder, imageop
 use md5::{Digest, Md5};
 use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
 use rayon::prelude::*;
-use tauri::{AppHandle, Emitter};
 use walkdir::WalkDir;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
@@ -294,7 +293,7 @@ impl LocalAnalysisService {
     /// 在后台监听 Stable/Lazer 数据目录，文件变化经短暂去抖后自动触发增量扫描。
     ///
     /// 监听线程会自行跟随设置中的数据目录变化，因此用户切换安装位置后无需重启 OPP。
-    pub fn start_watchers(self: &Arc<Self>, app: AppHandle) -> bool {
+    pub fn start_watchers(self: &Arc<Self>) -> bool {
         let Ok(mut stops) = self.watcher_stops.lock() else {
             return false;
         };
@@ -308,11 +307,10 @@ impl LocalAnalysisService {
             }
             let stop = Arc::new(AtomicBool::new(false));
             let service = Arc::clone(self);
-            let app_handle = app.clone();
             let signal = stop.clone();
             match thread::Builder::new()
                 .name(format!("opp-local-watch-{client}"))
-                .spawn(move || service.watch_source(client, app_handle, signal))
+                .spawn(move || service.watch_source(client, signal))
             {
                 Ok(_) => {
                     stops.insert(client, stop);
@@ -408,7 +406,7 @@ impl LocalAnalysisService {
     /// 单个客户端的监听主循环：数据目录变化时重建 watcher；文件事件
     /// 去抖后触发一次增量扫描；与手动扫描撞车（`SCAN_IN_PROGRESS`）时
     /// 等待对方结束后重试。
-    fn watch_source(self: Arc<Self>, client: LocalClient, app: AppHandle, stop: Arc<AtomicBool>) {
+    fn watch_source(self: Arc<Self>, client: LocalClient, stop: Arc<AtomicBool>) {
         let mut watched_roots = Vec::<PathBuf>::new();
         let mut watcher: Option<RecommendedWatcher> = None;
         let (events_tx, events_rx) = mpsc::sync_channel::<()>(1);
@@ -480,9 +478,8 @@ impl LocalAnalysisService {
                         status.last_change_at = Some(now.clone());
                     });
                     let service_for_emit = Arc::clone(&self);
-                    let app_for_emit = app.clone();
                     let emit = Arc::new(move |progress: LocalScanProgress| {
-                        let _ = app_for_emit.emit("local-scan-progress", progress);
+                        opp_core::emit("local-scan-progress", &progress);
                     });
                     let mut emit: Option<Arc<dyn Fn(LocalScanProgress) + Send + Sync>> = Some(emit);
                     loop {
@@ -496,11 +493,8 @@ impl LocalAnalysisService {
                                     break;
                                 }
                                 thread::sleep(Duration::from_millis(500));
-                                emit = Some(Arc::new({
-                                    let app_for_emit = app.clone();
-                                    move |progress: LocalScanProgress| {
-                                        let _ = app_for_emit.emit("local-scan-progress", progress);
-                                    }
+                                emit = Some(Arc::new(move |progress: LocalScanProgress| {
+                                    opp_core::emit("local-scan-progress", &progress);
                                 }));
                             }
                             Err(_) => {

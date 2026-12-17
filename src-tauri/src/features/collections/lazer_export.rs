@@ -100,7 +100,7 @@ async fn export_bundle(
     let mut download_failures = Vec::new();
     if let Some(options) = download {
         let report = |phase: &str, processed, total, message| {
-            emit_collection_progress(app, phase, processed, total, message);
+            emit_collection_progress(phase, processed, total, message);
         };
         // Presence means a file was actually packaged in this export.
         let cancel = AtomicBool::new(false);

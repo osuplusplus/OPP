@@ -10,7 +10,7 @@ use super::models::{
     LocalSkinDetail, LocalSkinPreview, LocalSkinSummary, LocalSourceStatus, Page, SkinQuery,
 };
 use crate::domain::Ruleset;
-use tauri::{AppHandle, Emitter, State};
+use tauri::State;
 
 use crate::{
     error::{CommandError, CommandResult},
@@ -135,12 +135,11 @@ pub fn get_local_summary(
 pub async fn scan_local_source(
     client: LocalClient,
     force: bool,
-    app: AppHandle,
     state: State<'_, AppState>,
 ) -> CommandResult<LocalLibrarySummary> {
     let service = Arc::clone(&state.local_analysis);
     let emit_event = Arc::new(move |progress: LocalScanProgress| {
-        let _ = app.emit("local-scan-progress", progress);
+        opp_core::emit("local-scan-progress", &progress);
     });
     tokio::task::spawn_blocking(move || service.scan(client, force, emit_event))
         .await

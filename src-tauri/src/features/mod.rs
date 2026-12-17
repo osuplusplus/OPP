@@ -2,6 +2,8 @@
 
 // OAuth 登录、凭据存储与账号资料/成绩查询。
 pub(crate) mod account;
+// 曲包导入：校验 .osz 并解压进 stable 的 Songs 目录。
+pub(crate) mod beatmap_import;
 // 谱面包（pack）分享社区：发布、搜索、评论、评分与导入。
 pub(crate) mod beatmaphub;
 // 生涯统计：快照采集、日历与状态汇总。

@@ -1,6 +1,6 @@
 //! 账号域 Tauri 命令层：OAuth 登录与注销、带缓存的资料与成绩查询、设置与导出。
 use chrono::{Duration, Utc};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::{
     domain::{
@@ -339,15 +339,8 @@ pub async fn update_settings(
                 *stored = settings.clone();
                 changed
             })?;
-            if motion_changed
-                && let Err(error) =
-                    state_app.emit("motion-preference-changed", settings.reduce_motion)
-            {
-                crate::log_warn!(
-                    "settings",
-                    "Failed to broadcast motion preference: {}",
-                    error
-                );
+            if motion_changed {
+                opp_core::emit("motion-preference-changed", &settings.reduce_motion);
             }
             Ok(settings)
         },

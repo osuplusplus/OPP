@@ -42,7 +42,41 @@ fn fit_linux_main_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     Ok(())
 }
 
+/// 把 opp-core 事件总线上的事件转发给 Tauri 窗口与 Rust 监听器。
+fn forward_events(app: tauri::AppHandle) {
+    use tauri::Emitter;
+    let mut events = opp_core::events::subscribe();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match events.recv().await {
+                Ok(envelope) => {
+                    let delivered = match envelope.target.as_deref() {
+                        Some(target) => {
+                            app.emit_to(target, envelope.name.as_str(), &envelope.payload)
+                        }
+                        None => app.emit(envelope.name.as_str(), &envelope.payload),
+                    };
+                    if let Err(error) = delivered {
+                        crate::log_warn!(
+                            "app.events",
+                            "事件 {} 转发失败：{}",
+                            envelope.name,
+                            error
+                        );
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                    crate::log_warn!("app.events", "事件转发落后，已跳过 {skipped} 条");
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
 pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    opp_core::runtime::install(tauri::async_runtime::handle().inner().clone());
+    forward_events(app.handle().clone());
     install_services(app)?;
     start_library(app.handle().clone());
     start_monitors(app);
@@ -98,9 +132,8 @@ fn install_services(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
 fn start_library(app: tauri::AppHandle) {
     let local_analysis = app.state::<AppState>().local_analysis.clone();
     let watching = local_analysis.clone();
-    let watch_app = app.clone();
     tauri::async_runtime::spawn(async move {
-        while !watching.is_stopping() && !watching.start_watchers(watch_app.clone()) {
+        while !watching.is_stopping() && !watching.start_watchers() {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
     });

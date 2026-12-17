@@ -4,7 +4,7 @@
 //! 取消时同时联动置位下载队列的取消标志。
 use std::sync::atomic::Ordering;
 
-use tauri::{AppHandle, Emitter, State};
+use tauri::State;
 
 use super::CollectionTaskProgress;
 use crate::{
@@ -18,14 +18,7 @@ pub(super) fn ensure_collection_task_active(state: &AppState) -> CommandResult<(
 }
 
 pub(super) fn check_collection_cancel(cancel: &std::sync::atomic::AtomicBool) -> CommandResult<()> {
-    if cancel.load(Ordering::Relaxed) {
-        Err(CommandError::new(
-            "COLLECTION_TASK_CANCELLED",
-            "收藏夹同步已取消",
-        ))
-    } else {
-        Ok(())
-    }
+    crate::features::beatmap_import::check_cancel(cancel)
 }
 
 #[tauri::command]
@@ -53,15 +46,14 @@ pub fn cancel_collection_task(state: State<'_, AppState>) -> CommandResult<()> {
 
 /// 向前端广播 `collection-task-progress` 事件；发射失败静默忽略（进度可丢）。
 pub(super) fn emit_collection_progress(
-    app: &AppHandle,
     phase: &str,
     processed: usize,
     total: usize,
     message: impl Into<String>,
 ) {
-    let _ = app.emit(
+    opp_core::emit(
         "collection-task-progress",
-        CollectionTaskProgress {
+        &CollectionTaskProgress {
             phase: phase.into(),
             processed,
             total,

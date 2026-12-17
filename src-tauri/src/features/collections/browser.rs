@@ -6,11 +6,11 @@ use super::{
     notebook::{PersonalRecord, PoolSnapshot},
 };
 use crate::{
+    domain::TournamentMod,
     error::{CommandError, CommandResult},
     features::{
         local_analysis::{LocalBeatmapSummary, LocalClient},
         local_scores::LocalScore,
-        tournament_pools::TournamentMod,
     },
     infrastructure::logging::{finish_span, global},
     state::AppState,
@@ -337,7 +337,7 @@ fn browse_folders(
                     .split(':')
                     .collect();
                 if let ["tournament", provider, season, category] = parts.as_slice() {
-                    let reference = crate::features::tournament_pools::TournamentPoolRef {
+                    let reference = crate::domain::TournamentPoolRef {
                         url: None,
                         pool_id: None,
                         provider: (*provider).into(),
@@ -749,7 +749,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let reference = crate::features::tournament_pools::TournamentPoolRef {
+        let reference = crate::domain::TournamentPoolRef {
             url: None,
             pool_id: None,
             provider: "rino".into(),
