@@ -35,7 +35,7 @@ const LATEST_MANIFEST_SIGNATURE_URL: &str =
 /// 这是内置的独立信任根：必须与 Release 工作流 secrets 中的
 /// `RELEASE_MANIFEST_SIGNING_KEY` 私钥配对，且不得随清单或资产一同分发，
 /// 否则同一发布渠道被攻破时可被替换。留空或非法时拒绝应用内自动更新。
-const RELEASE_MANIFEST_PUBLIC_KEY: &str = "";
+const RELEASE_MANIFEST_PUBLIC_KEY: &str = "xPSmaHA458DGG+YDkr+Y82bEm+CiBUCONg1cstgM1Gc=";
 /// GitHub Tags API 地址；最新版本号以此为准。
 const GITHUB_TAGS_URL: &str = "https://api.github.com/repos/osuplusplus/OPP/tags?per_page=100";
 /// GitHub Releases API 地址前缀（按 tag 追加）；更新公告正文以此为准。

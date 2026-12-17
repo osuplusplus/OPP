@@ -4,7 +4,7 @@
   <h1>OPP</h1>
   <p><strong>一站式 osu! 工具集合</strong></p>
 
-  [![Version](https://img.shields.io/badge/version-0.6.1-ff6aa7?style=for-the-badge)](./docs/版本变更记录.md#v061)
+  [![Version](https://img.shields.io/badge/version-0.7.0-ff6aa7?style=for-the-badge)](./docs/版本变更记录.md#v070)
   [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-5ce1e6?style=for-the-badge&logo=linux&logoColor=white)](#开始使用)
   [![Tauri](https://img.shields.io/badge/Tauri-2-a673ff?style=for-the-badge&logo=tauri&logoColor=white)](https://tauri.app/)
 
@@ -37,15 +37,18 @@ OPP 使用 Tauri 2、React 19 与 Rust 构建，支持 Windows x64 与 Linux。
 | 功能 | 说明 |
 | --- | --- |
 | 在线谱面 | 搜索、筛选、舞台预览、批量下载、多镜像回退与失败重试 |
-| 收藏与社区 | Stable／lazer 收藏读取、Stable 写回、分享码、BeatmapHub 曲包发现与发布 |
+| 收藏与社区 | Stable／lazer 收藏差异预览、补齐与写回、导出给 lazer、BeatmapHub 曲包发现与发布 |
 | 比赛与练习 | OPP URI 图池导入、个人标签／笔记／成绩记录、Trainer 谱面生成与预览 |
 | 游戏内覆盖 | 热键呼出 HUD 与 Direct 面板、多人自动补缺（osu! IRC）、tosu 内嵌渲染，详见 [游戏内覆盖](./docs/游戏内覆盖.md) |
 | 相似谱面与分析 | Standard／Mania 本地数据集检索、最近成绩／BP 推荐、技能分析与 PP 计算 |
 | 本地资源 | Stable／lazer 谱面与皮肤浏览、增量索引、导出、Skin Workshop 与空间管理 |
+| 歌单导入 | 网易云音乐、QQ 音乐、Apple Music 公开歌单与文本列表，匹配、试听并写入收藏夹 |
 | 音乐与回放 | 本地谱库播放器、悬浮迷你播放器、实时回放预览、o!rdr 与 Danser 渲染 |
 | 账号与直播 | osu! OAuth、玩家资料与成绩、游戏会话记录、tosu／歌词／OBS 联动 |
 
-v0.6.1 的完整变化见[版本记录](./docs/版本变更记录.md#v061)。
+登录 osu! 后，可在标题栏点击「快速反馈」提交问题或建议。请勿填写密码或令牌。开发者可使用 [PackHub 相似谱面 API](https://l1rics.xyz/docs/similarity-api.md) 查询单谱面或玩家 BP 推荐。
+
+v0.7.0 的完整变化见[版本记录](./docs/版本变更记录.md#v070)。
 
 ## 开始使用
 
