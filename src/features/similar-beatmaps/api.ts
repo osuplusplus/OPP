@@ -24,7 +24,6 @@ export function useSimilarityIndexStatus(ruleset: SimilarityRuleset) {
     queryKey: similarityIndexStatusKey(ruleset),
     queryFn: () => desktopApi.getSimilarityIndexStatus(ruleset),
     staleTime: 30_000,
-    retry: false,
   });
   const configure = useMutation({
     mutationFn: (directory: string | null) => desktopApi.configureSimilarityIndex(ruleset, directory),

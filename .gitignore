@@ -18,6 +18,7 @@ src-tauri/target/
 src-tauri/target-*/
 src-tauri/gen/
 src-tauri/crates/*/Cargo.lock
+!src-tauri/crates/opp-similarity-service/Cargo.lock
 **/*.rs.bk
 
 # Packaged applications

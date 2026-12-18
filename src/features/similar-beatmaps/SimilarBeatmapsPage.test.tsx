@@ -63,6 +63,7 @@ describe("standard similarity workspace", () => {
     vi.spyOn(desktopApi, "querySimilarBeatmaps").mockResolvedValue(response);
     const local: LocalBeatmapSummary = { resource: { client: "stable", resource_id: "local-1", logical_path: "Songs/map.osu", content_hash: "abc" }, set_key: "set-1", set_grouping_inferred: false, beatmap_id: null, beatmap_set_id: null, title: "Local Song", title_unicode: "", artist: "Artist", artist_unicode: "", creator: "Mapper", difficulty_name: "Local Diff", ruleset: "osu", format_version: 14, stars: 5.2, max_pp: null, max_combo: 500, bpm: 180, length_ms: 120000, object_count: 400, cs: 4, ar: 9, od: 8, hp: 6, average_nps: 3, peak_nps: 7, modified_at: null, analysis_status: "ready" };
     const localSet: LocalBeatmapSetSummary = { set_key: "set-1", completeness: "complete", grouping_inferred: false, beatmap_set_id: null, title: "Local Song", title_unicode: "", artist: "Artist", artist_unicode: "", creators: ["Mapper"], min_stars: 5.2, max_stars: 5.2, bpm: 180, length_ms: 120000, object_count: 400, modified_at: null, background_resource_id: null, difficulties: [local] };
+    vi.spyOn(desktopApi, "getLocalIndexStatus").mockResolvedValue({ phase: "ready", error: null });
     vi.spyOn(desktopApi, "queryLocalBeatmapSets").mockResolvedValue({ items: [localSet], total: 1, offset: 0, limit: 8 });
     vi.spyOn(desktopApi, "getLocalBeatmapPath").mockResolvedValue("D:/osu/Songs/map.osu");
     const query = vi.spyOn(desktopApi, "querySimilarBeatmaps");

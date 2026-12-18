@@ -6,6 +6,7 @@ import { SkinWorkshopPage } from "./SkinWorkshopPage";
 
 const mocks = vi.hoisted(() => ({
   scanLocalSource: vi.fn(),
+  localIndex: { canRead: true, loading: false, restoreError: null as string | null, taskError: null, statusQuery: { error: null } },
 }));
 
 vi.mock("../../shared/lib/tauri", () => ({
@@ -19,6 +20,8 @@ vi.mock("../../app/ModeContext", () => ({
 }));
 
 vi.mock("../local-analysis/api", () => ({
+  localIndexStatusKey: ["local-index-status"],
+  useLocalLibraryIndex: () => mocks.localIndex,
   localSkinsKey: () => ["local-skins"],
   useLocalSkinDetail: () => ({ data: null }),
   useLocalSkins: () => ({
@@ -62,6 +65,23 @@ describe("SkinWorkshopPage", () => {
     await waitFor(() => {
       expect(mocks.scanLocalSource).toHaveBeenCalledWith("stable", false);
     });
+  });
+
+  it("offers recovery instead of an empty skin library after restore failure", async () => {
+    mocks.localIndex.canRead = false;
+    mocks.localIndex.restoreError = "快照校验失败";
+    try {
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(<QueryClientProvider client={queryClient}><SkinWorkshopPage /></QueryClientProvider>);
+      expect(screen.getByRole("alert")).toHaveTextContent("快照校验失败");
+      expect(screen.queryByText("没有可用的 Stable Skin")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "打开 .osk" })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "重新扫描当前客户端" }));
+      await waitFor(() => expect(mocks.scanLocalSource).toHaveBeenCalledWith("stable", true));
+    } finally {
+      mocks.localIndex.canRead = true;
+      mocks.localIndex.restoreError = null;
+    }
   });
 });
 

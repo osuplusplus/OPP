@@ -1,6 +1,6 @@
 import { Search } from "lucide-react";
 import { createPortal } from "react-dom";
-import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cn } from "../lib/cn";
 
 export interface SearchSuggestion {
@@ -44,9 +44,10 @@ export function SearchAutocomplete({
   iconClassName,
   maxSuggestions = 50,
 }: SearchAutocompleteProps) {
+  const listId = useId();
   const [open, setOpen] = useState(false);
   const [highlighted, setHighlighted] = useState(0);
-  const [menuStyle, setMenuStyle] = useState<CSSProperties | null>(null);
+  const [menuPosition, setMenuPosition] = useState<{ style: CSSProperties; openAbove: boolean } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -62,6 +63,7 @@ export function SearchAutocomplete({
       })
       .slice(0, maxSuggestions);
   }, [maxSuggestions, normalized, suggestions]);
+  const showMenu = open && matches.length > 0 && menuPosition !== null;
   const activeIndex = Math.min(highlighted, Math.max(0, matches.length - 1));
 
   useEffect(() => {
@@ -86,11 +88,14 @@ export function SearchAutocomplete({
     const roomAbove = rect.top - gap - 8;
     const openAbove = roomBelow < minimumHeight && roomAbove > roomBelow;
     const availableHeight = Math.max(minimumHeight, Math.min(320, openAbove ? roomAbove : roomBelow));
-    setMenuStyle({
-      left: rect.left,
-      top: openAbove ? Math.max(8, rect.top - gap - availableHeight) : rect.bottom + gap,
-      width: rect.width,
-      maxHeight: availableHeight,
+    setMenuPosition({
+      openAbove,
+      style: {
+        left: rect.left,
+        top: openAbove ? Math.max(8, rect.top - gap - availableHeight) : rect.bottom + gap,
+        width: rect.width,
+        maxHeight: availableHeight,
+      },
     });
   }, []);
 
@@ -117,6 +122,9 @@ export function SearchAutocomplete({
       <input
         ref={inputRef}
         aria-autocomplete="list"
+        aria-expanded={showMenu}
+        aria-controls={menuPosition ? listId : undefined}
+        aria-activedescendant={showMenu ? `${listId}-${activeIndex}` : undefined}
         aria-label={ariaLabel ?? legacyAriaLabel ?? "Search"}
         className={cn("w-full", inputClassName)}
         onChange={(event) => { onChange(event.target.value); setOpen(true); }}
@@ -133,17 +141,24 @@ export function SearchAutocomplete({
         style={{ paddingInlineStart: "2.75rem" }}
         value={value}
       />
-      {open && matches.length && menuStyle && typeof document !== "undefined" ? createPortal(
+      {menuPosition && typeof document !== "undefined" ? createPortal(
         <div
-          className="fixed z-[250] overflow-y-auto overscroll-contain rounded-xl border border-white/10 bg-[#111725] p-1 shadow-2xl shadow-black/40"
+          aria-hidden={!showMenu}
+          inert={!showMenu}
+          data-opp-motion="menu"
+          data-state={showMenu ? "open" : "closed"}
+          data-placement={menuPosition.openAbove ? "top" : "bottom"}
+          id={listId}
+          className="opp-motion-menu fixed z-[250] overflow-y-auto overscroll-contain rounded-xl border border-white/10 bg-[#111725] p-1 shadow-2xl shadow-black/40"
           onPointerDown={(event) => event.stopPropagation()}
           ref={menuRef}
           role="listbox"
-          style={menuStyle}
+          style={menuPosition.style}
         >
           {matches.map((suggestion, index) => (
             <button
               className={cn("flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-sm", index === activeIndex ? "bg-cyan-300/10 text-cyan-100" : "text-slate-300 hover:bg-white/[0.06]")}
+              id={`${listId}-${index}`}
               key={`${suggestion.value}-${index}`}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => choose(suggestion)}

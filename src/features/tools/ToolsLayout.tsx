@@ -2,6 +2,8 @@ import { Suspense, useState, type ReactNode } from "react";
 import { useOutlet, useLocation, useNavigate } from "react-router-dom";
 import { Cpu, FileCog, ImageIcon, Radio } from "lucide-react";
 import { cn } from "../../shared/lib/cn";
+import { SelectionIndicator } from "../../shared/components/SelectionIndicator";
+import { MotionSurface } from "../../shared/components/MotionSurface";
 import { RouteDialog } from "../../shared/components/RouteDialog";
 
 const categories = [
@@ -33,14 +35,16 @@ export function ToolsLayout() {
           <div className="space-y-1">
             {categories.map((category) => {
               const Icon = category.icon;
-              return <button className={cn("flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors", activeCategory === category.id ? "bg-[var(--theme-primary)]/15 text-[var(--theme-primary)] shadow-sm" : "text-slate-300 hover:bg-white/[0.05] hover:text-white")} key={category.id} onClick={() => navigate(category.path, { replace: true })} type="button"><Icon className="size-4 shrink-0" /><span className="truncate">{category.label}</span></button>;
+              return <button aria-current={activeCategory === category.id ? "page" : undefined} className={cn("relative flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors", activeCategory === category.id ? "bg-[var(--theme-primary)]/15 text-[var(--theme-primary)] shadow-sm" : "text-slate-300 hover:bg-white/[0.05] hover:text-white")} key={category.id} onClick={() => navigate(category.path, { replace: true })} type="button">{activeCategory === category.id && <SelectionIndicator edge="left" group="tool-category" />}<Icon className="size-4 shrink-0" /><span className="truncate">{category.label}</span></button>;
             })}
           </div>
         </nav>
       </aside>
       <main className="min-w-0 flex-1 overflow-hidden">
         {Object.entries(visited).map(([category, content]) => <div key={category} hidden={category !== activeCategory} className="h-full overflow-y-auto p-6">
-          <Suspense fallback={<p role="status" className="text-sm text-slate-400">正在加载工具…</p>}>{category === activeCategory ? outlet : content}</Suspense>
+          <Suspense fallback={<p role="status" className="text-sm text-slate-400">正在加载工具…</p>}>
+            <MotionSurface changeKey={category === activeCategory ? category : null} kind="section">{category === activeCategory ? outlet : content}</MotionSurface>
+          </Suspense>
         </div>)}
         {location.pathname !== categoryPath ? outlet : null}
       </main>

@@ -4,6 +4,7 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { explicitLocalTarget } from "./navigation";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQueryClient } from "@tanstack/react-query";
+import { formatBytes } from "../../shared/lib/format";
 import {
   ArrowLeft,
   Ban,
@@ -42,8 +43,7 @@ import type {
 } from "../../shared/types/osu";
 import {
   useLocalSources,
-  useLocalIndexStatus,
-  useLocalSummary,
+  useLocalLibrarySummary,
 } from "./api";
 import { BeatmapSetPanel } from "./BeatmapSetPanel";
 import { BeatmapDetailDrawer } from "./LocalDetailDrawers";
@@ -59,19 +59,6 @@ const phaseLabels: Record<LocalScanProgress["phase"], string> = {
   skins: "分析 Skin",
   finalizing: "保存索引",
 };
-
-function formatBytes(value?: number | null) {
-  if (typeof value !== "number" || !Number.isFinite(value)) return "—";
-  if (value < 1024) return `${value} B`;
-  const units = ["KB", "MB", "GB", "TB"];
-  let size = value / 1024;
-  let unit = units[0];
-  for (let index = 1; size >= 1024 && index < units.length; index += 1) {
-    size /= 1024;
-    unit = units[index];
-  }
-  return `${size.toFixed(size >= 10 ? 1 : 2)} ${unit}`;
-}
 
 function SourceBar({
   action,
@@ -238,7 +225,7 @@ function SourceBar({
             <div className="min-w-0">
               <p className="uppercase tracking-wider text-slate-700">最近索引</p>
               <p className="mt-1 truncate text-slate-400">
-                {summary ? `${dateTime(summary.scanned_at)} · ${formatBytes(summary.source_bytes)}` : "尚未扫描"}
+                {summary ? `${dateTime(summary.scanned_at)} · ${formatBytes(summary.source_bytes)}` : summary === null ? "尚未扫描" : "—"}
               </p>
             </div>
             <div className="min-w-0">
@@ -295,11 +282,10 @@ function LocalAnalysisClientPage({ section, followTarget, libraryOpen, setLibrar
   const { client, ruleset, setClient } = useMode();
   const queryClient = useQueryClient();
   const sourcesQuery = useLocalSources();
-  const indexStatusQuery = useLocalIndexStatus();
-  const summaryQuery = useLocalSummary(client);
+  const index = useLocalLibrarySummary(client);
+  const { statusQuery: indexStatusQuery, summaryQuery, clientStatus: clientIndexStatus } = index;
   const source = sourcesQuery.data?.find((item) => item.client === client);
-  const summary = summaryQuery.data;
-  const clientIndexStatus = indexStatusQuery.data?.clients?.[client];
+  const summary = index.canRead ? summaryQuery.data : undefined;
   const [scanning, setScanning] = useState(false);
   const [progress, setProgress] = useState<LocalScanProgress | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -359,7 +345,7 @@ function LocalAnalysisClientPage({ section, followTarget, libraryOpen, setLibrar
     setActionError(null);
     try {
       await desktopApi.scanLocalSource(client, force);
-      await invalidateLocal();
+      await Promise.all([invalidateLocal(), queryClient.invalidateQueries({ queryKey: ["local-index-status"] })]);
     } catch (error) {
       const commandError = error as CommandError;
       if (commandError.code !== "SCAN_CANCELLED") {
@@ -386,7 +372,7 @@ function LocalAnalysisClientPage({ section, followTarget, libraryOpen, setLibrar
           onCancel={cancel}
           onChoose={chooseDirectory}
           onReset={resetDirectory}
-          onScan={scan}
+          onScan={(force) => scan(force || Boolean(index.restoreError || index.taskError))}
           progress={progress}
           scanning={scanning}
           section={section}
@@ -397,12 +383,11 @@ function LocalAnalysisClientPage({ section, followTarget, libraryOpen, setLibrar
       ));
   const libraryMessage = actionError
     ?? (sourcesQuery.error ? errorMessage(sourcesQuery.error) : null)
-    ?? (indexStatusQuery.data?.phase === "error" ? `本地索引加载失败：${indexStatusQuery.data.error ?? "请重新扫描"}` : null)
-    ?? (indexStatusQuery.data?.phase === "loading" ? "正在后台加载本地索引…" : null)
+    ?? (index.loading ? "正在后台加载本地索引…" : null)
     ?? (clientIndexStatus?.phase === "error" ? "索引监听异常，请打开谱库管理检查" : null)
     ?? (scanning || clientIndexStatus?.phase === "scanning" ? progress ? `${phaseLabels[progress.phase]} · ${fixedNumber(progress.percent, 1)}%` : "正在更新谱库…" : null);
   const libraryControl = <><ClientSwitch value={client} onChange={setClient} />
-    <Dialog.Trigger asChild><button type="button" className="local-stage-button local-library-trigger"><Database className="size-4" /><span>谱库管理<small>{client === "stable" ? "Stable" : "Lazer"} · {fullNumber(summary?.beatmap_set_count ?? 0)} sets</small></span></button></Dialog.Trigger>
+    <Dialog.Trigger asChild><button type="button" className="local-stage-button local-library-trigger"><Database className="size-4" /><span>谱库管理<small>{client === "stable" ? "Stable" : "Lazer"}{summary ? ` · ${fullNumber(summary.beatmap_set_count)} sets` : ""}</small></span></button></Dialog.Trigger>
   </>;
 
   return (
@@ -414,23 +399,27 @@ function LocalAnalysisClientPage({ section, followTarget, libraryOpen, setLibrar
         title="本地皮肤"
       /> : null}
 
-      {indexStatusQuery.data?.phase === "loading" && (section !== "maps" || !summary) ? (
-        <div className="mb-4 flex items-center gap-2 rounded-xl border border-cyan-300/10 bg-cyan-300/[0.05] px-4 py-3 text-sm text-cyan-100">
+      {index.loading ? (
+        <div role="status" className="mb-4 flex items-center gap-2 rounded-xl border border-cyan-300/10 bg-cyan-300/[0.05] px-4 py-3 text-sm text-cyan-100">
           <RefreshCw className="size-4 animate-spin" />正在后台加载本地索引，窗口可继续使用…
         </div>
-      ) : indexStatusQuery.data?.phase === "error" && (section !== "maps" || !summary) ? (
-        <div className="mb-4 rounded-xl border border-amber-300/10 bg-amber-300/[0.05] px-4 py-3 text-sm text-amber-100">
-          本地索引加载失败：{indexStatusQuery.data.error ?? "未知错误"}。可重新扫描以重建索引。
+      ) : null}
+      {index.taskError || index.restoreError ? (
+        <div role="alert" className="mb-4 rounded-xl border border-amber-300/10 bg-amber-300/[0.05] px-4 py-3 text-sm text-amber-100">
+          <p>{index.restoreError ? `${client === "stable" ? "Stable" : "lazer"} 索引恢复失败` : "本地索引恢复任务失败"}：{index.restoreError ?? index.taskError}</p>
+          <p>{source?.valid ? "可重新扫描当前客户端以重建索引。" : "配置数据源后可重新扫描以重建索引。"}</p>
+          {source?.valid ? <Button disabled={scanning || clientIndexStatus?.phase === "scanning"} onClick={() => void scan(true)}>重新扫描当前客户端</Button> : null}
         </div>
       ) : null}
+      {indexStatusQuery.error && !index.canRead ? <ErrorPanel error={indexStatusQuery.error} onRetry={() => indexStatusQuery.refetch()} /> : null}
 
       {section !== "maps" || !summary ? <div className={section === "maps" ? "local-library-empty" : undefined}>{sourceControl}</div> : null}
 
-      {summaryQuery.isPending ? (
+      {!index.canRead ? null : summaryQuery.isPending ? (
         <Skeleton className="h-96" />
       ) : summaryQuery.error ? (
         <ErrorPanel error={summaryQuery.error} onRetry={() => summaryQuery.refetch()} />
-      ) : !summary ? (
+      ) : !summary && (index.taskError || index.restoreError) ? null : !summary ? (
         <EmptyState
           action={
             <Button disabled={!source?.valid} onClick={() => scan(false)} variant="primary">

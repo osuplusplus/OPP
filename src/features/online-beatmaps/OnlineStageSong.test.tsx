@@ -10,10 +10,10 @@ const set: OnlineBeatmapset = { id: 1, title: "Song", artist: "Artist", creator:
   { id: 10, beatmapset_id: 1, difficulty_rating: 2, total_length: 120, version: "Easy", mode: "osu", status: "ranked" },
   { id: 11, beatmapset_id: 1, difficulty_rating: 5, total_length: 120, version: "Insane", mode: "osu", status: "ranked" },
 ] };
-const props = () => ({ set, ruleset: "osu" as const, playing: false, busy: false, loading: false, onPreview: vi.fn(), onDownload: vi.fn(), onDetails: vi.fn(), onCollect: vi.fn(), onVisualPreview: vi.fn(), onSimilar: vi.fn(), onWebsite: vi.fn(), onDifficultyWebsite: vi.fn(), onSearchTitle: vi.fn() });
+const props = () => ({ set, ruleset: "osu" as const, playing: false, queued: false, loading: false, onPreview: vi.fn(), onDownload: vi.fn(), onToggleSelection: vi.fn(), onDetails: vi.fn(), onCollect: vi.fn(), onVisualPreview: vi.fn(), onSimilar: vi.fn(), onWebsite: vi.fn(), onDifficultyWebsite: vi.fn(), onSearch: vi.fn() });
 
 describe("stage song controls", () => {
-  it("tracks BID, searches titles, and keeps secondary actions behind More", async () => {
+  it("tracks BID, searches shown metadata, and keeps secondary actions behind More", async () => {
     const callbacks = props(); render(<OnlineStageSong {...callbacks} />); const user = userEvent.setup();
     expect(screen.getByText("BID 10")).toBeInTheDocument();
     expect(screen.getByText("上架 2026年9月15日")).toBeInTheDocument();
@@ -23,7 +23,10 @@ describe("stage song controls", () => {
     expect(screen.getByText("BID 11")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "打开当前难度官网" }));
     expect(callbacks.onDifficultyWebsite).toHaveBeenCalledWith(11, "osu");
-    await user.click(screen.getByRole("button", { name: "搜索同名" })); expect(callbacks.onSearchTitle).toHaveBeenCalledOnce();
+    await user.click(screen.getByRole("button", { name: "Artist" }));
+    await user.click(screen.getByRole("button", { name: "Song" }));
+    await user.click(screen.getByRole("button", { name: "Mapper" }));
+    expect(callbacks.onSearch.mock.calls).toEqual([["artist"], ["title"], ["mapper"]]);
     expect(screen.queryByRole("button", { name: "完整详情" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "更多功能" }));
     await user.click(screen.getByRole("button", { name: "查找相似" })); expect(callbacks.onSimilar).toHaveBeenCalledWith(11, "osu");

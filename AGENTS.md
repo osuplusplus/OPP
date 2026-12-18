@@ -73,6 +73,7 @@ src-tauri/src/
 │   ├── danser/            # Local replay render queue
 │   ├── local_analysis/    # Path detection, scanning, cache, resource analysis
 │   ├── online_beatmaps/   # Online beatmap queries and downloads
+│   ├── overlay/           # In-game overlay window (HUD + Direct panel + MP auto-fill)
 │   ├── similarity/        # Similarity dataset, query, recommendations
 │   ├── skin_workshop/     # Skin component merging and atomic writes
 │   ├── live_render/       # Replay live preview (wgpu-based, Windows native window + other platforms canvas)
@@ -265,7 +266,7 @@ Version numbers must be updated simultaneously in:
 - `src-tauri/Cargo.lock`
 - `src-tauri/tauri.conf.json`
 
-Frontend "About" page reads `package.json` at build time. User-visible changes should be documented in `docs/版本变更记录.md`.
+Frontend "About" page reads `package.json` at build time. User-visible changes should be documented in `docs/版本变更记录.md` (results only; investigation details go to `docs/问题排查实录.md`).
 
 ## Windows Portable Update Flow
 
@@ -273,19 +274,23 @@ Windows clients check `https://github.com/osuplusplus/OPP/releases/latest/downlo
 
 ```json
 {
-  "version": "0.5.0",
-  "url": "https://github.com/osuplusplus/OPP/releases/download/v0.5.0/OPP_0.5.0_windows_x64_portable.exe"
+  "version": "0.6.0",
+  "url": "https://github.com/osuplusplus/OPP/releases/download/v0.6.0/OPP_0.6.0_windows_x64_portable.exe",
+  "sha256": "<SHA256 hex of the uploaded portable EXE>"
 }
 ```
 
-When a higher remote version is detected, the client downloads the new EXE from the manifest's HTTPS URL. A temporary copy of the current EXE waits for the old process to exit, places the new EXE at the original path, and restarts. If the new version exits abnormally during early startup, the old EXE is restored. Keep Releases as Draft until all assets are uploaded to avoid the fixed address switching to a half-finished product.
+When a higher remote version is detected, the client downloads the new EXE from the manifest's HTTPS URL (through the `gh-proxy.com` mirror for download speed). The manifest URL must point at the official GitHub Release prefix — the client rejects any other host. The downloaded EXE is verified against the manifest's `sha256` before staging; auto-update is refused when the hash is missing, malformed, or mismatched, so the mirror carries bytes but no trust. A temporary copy of the current EXE waits for the old process to exit, places the new EXE at the original path, and restarts. If the new version exits abnormally during early startup, the old EXE is restored. Keep Releases as Draft until all assets are uploaded to avoid the fixed address switching to a half-finished product. Compatibility: older installed clients ignore the extra `sha256` field, while clients with hash verification reject legacy manifests without it (`UPDATE_MANIFEST_INCOMPLETE`) — harmless in practice, since downloads only happen after a pipeline-generated manifest is published.
 
 ## Additional Resources
 - [架构与开发 (Architecture & Development)](./docs/架构与开发.md)
 - [后端代码组织方式 (Backend Code Organization)](./docs/后端代码组织方式.md)
 - [相似谱面数据集 (Similarity Dataset)](./docs/similarity-dataset.md)
+- [游戏内覆盖 (In-Game Overlay)](./docs/游戏内覆盖.md)
 - [Linux 使用与构建 (Linux Usage & Build)](./docs/Linux.md)
 - [版本变更记录 (Version Changelog)](./docs/版本变更记录.md)
+- [问题排查实录 (Troubleshooting Notes)](./docs/问题排查实录.md)
 
-## PR Contribution
-Direct PRs to the `dev` branch. Issues are welcome for discussion.
+## Branches and releases
+- Use `dev` for the latest code. Start new work from an up-to-date `dev` and target it with feature and fix PRs.
+- Merge into `main` only for an official release. Merge the verified `dev` revision, then tag the resulting `main` commit as `vX.Y.Z`. See [发布流程](./docs/架构与开发.md#发布流程).

@@ -1,0 +1,82 @@
+/*
+ * 导入 / 补齐流程共用的模式多选分段控件（ImportRulesetPicker）。
+ *
+ * 视觉上对齐上游 `ModeSwitch`（RulesetIcon + 主题色选中高亮 + .opp-action 交互基线），
+ * 同时保留高于容器规则的特异性，避免被页面级 `button`/`svg` 基线覆盖。
+ */
+.import-ruleset-picker {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.import-ruleset-picker button.import-ruleset-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line-subtle, #ebeff62b);
+  background: var(--surface-interactive, transparent);
+  color: var(--text-muted, #aeb9c9);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  opacity: 0.78;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+}
+
+.import-ruleset-picker button.import-ruleset-chip:hover:not(:disabled) {
+  opacity: 1;
+  background: var(--surface-interactive-hover, #ffffff0e);
+  border-color: var(--line-strong, #ebeff64d);
+  color: var(--text, #f5f3ee);
+}
+
+.import-ruleset-picker button.import-ruleset-chip[aria-pressed="true"] {
+  opacity: 1;
+  border-color: var(--theme-primary, #67e8f9);
+  background: var(--theme-primary-muted, rgba(103, 232, 249, 0.14));
+  box-shadow: inset 0 0 0 1px var(--theme-primary-soft, rgba(103, 232, 249, 0.28));
+  color: var(--theme-primary-light, var(--text, #f5f3ee));
+  font-weight: 600;
+}
+
+.import-ruleset-picker button.import-ruleset-chip[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--theme-primary-soft, rgba(103, 232, 249, 0.26));
+  border-color: var(--theme-primary, #67e8f9);
+}
+
+.import-ruleset-picker button.import-ruleset-chip svg.import-ruleset-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+.import-ruleset-picker button.import-ruleset-chip[aria-pressed="true"] svg.import-ruleset-icon {
+  opacity: 1;
+  color: var(--theme-primary, #67e8f9);
+}
+
+.import-ruleset-picker button.import-ruleset-chip svg.import-ruleset-check {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  color: var(--theme-primary, #67e8f9);
+}
+
+:root[data-theme-mode="light"] .import-ruleset-picker button.import-ruleset-chip:hover:not(:disabled) {
+  background: #202a400c;
+  color: var(--text, #17202d);
+}
+
+:root[data-theme-mode="light"] .import-ruleset-picker button.import-ruleset-chip[aria-pressed="true"] {
+  border-color: var(--theme-primary, #2563eb);
+  background: var(--theme-primary-muted, rgba(37, 99, 235, 0.11));
+  color: var(--theme-primary, #2563eb);
+}

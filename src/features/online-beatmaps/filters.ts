@@ -1,3 +1,4 @@
+import { absoluteOsuUrl } from "../../shared/lib/osuUrl";
 import type {
   OnlineBeatmap,
   OnlineBeatmapSearchQuery,
@@ -16,24 +17,6 @@ export const statusOptions = [
   { value: "wip", label: "制作中 (WIP)" },
   { value: "graveyard", label: "坟场 (Graveyard)" },
   { value: "mine", label: "我做的谱面" },
-] as const;
-
-export const sortOptions = [
-  { value: "relevance_desc", label: "相关度" },
-  { value: "ranked_desc", label: "上架 (Ranked) 时间：新 → 旧" },
-  { value: "ranked_asc", label: "上架 (Ranked) 时间：旧 → 新" },
-  { value: "difficulty_asc", label: "难度：低 → 高" },
-  { value: "difficulty_desc", label: "难度：高 → 低" },
-  { value: "plays_desc", label: "游玩次数：高 → 低" },
-  { value: "plays_asc", label: "游玩次数：低 → 高" },
-  { value: "favourites_desc", label: "收藏量：高 → 低" },
-  { value: "favourites_asc", label: "收藏量：低 → 高" },
-  { value: "rating_desc", label: "评分：高 → 低" },
-  { value: "rating_asc", label: "评分：低 → 高" },
-  { value: "title_asc", label: "标题：A → Z" },
-  { value: "title_desc", label: "标题：Z → A" },
-  { value: "artist_asc", label: "艺术家：A → Z" },
-  { value: "artist_desc", label: "艺术家：Z → A" },
 ] as const;
 
 export const genreOptions = [
@@ -148,7 +131,7 @@ export function activeFilterCount(query: OnlineBeatmapSearchQuery): number {
 export function normalizePreviewUrl(value?: string): string | null {
   if (!value) return null;
   if (value.startsWith("//")) return `https:${value}`;
-  if (value.startsWith("/")) return `https://osu.ppy.sh${value}`;
+  if (value.startsWith("/")) return absoluteOsuUrl(value);
   return value;
 }
 

@@ -4,7 +4,7 @@
   <h1>OPP</h1>
   <p><strong>一站式 osu! 工具集合</strong></p>
 
-  [![Version](https://img.shields.io/badge/version-0.5.0-ff6aa7?style=for-the-badge)](./docs/版本变更记录.md#v050)
+  [![Version](https://img.shields.io/badge/version-0.7.0-ff6aa7?style=for-the-badge)](./docs/版本变更记录.md#v070)
   [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-5ce1e6?style=for-the-badge&logo=linux&logoColor=white)](#开始使用)
   [![Tauri](https://img.shields.io/badge/Tauri-2-a673ff?style=for-the-badge&logo=tauri&logoColor=white)](https://tauri.app/)
 
@@ -16,21 +16,39 @@ OPP 使用 Tauri 2、React 19 与 Rust 构建，支持 Windows x64 与 Linux。
 > [!IMPORTANT]
 > OPP 是独立的社区项目，与 ppy Pty Ltd 或 osu! 官方无隶属关系。osu! 是 ppy Pty Ltd 的商标。
 
-交流群：**1059437719** · [B 站视频演示](https://www.bilibili.com/video/BV1EhuC65EAB/)
+[B 站视频演示](https://www.bilibili.com/video/BV1EhuC65EAB/)
+
+## 界面一览
+
+**相似谱面** · 本地数据集检索，支持最近游玩 / BP 一键推荐
+
+[![相似谱面](./docs/screenshots/similar-beatmaps.jpg)](./docs/screenshots/similar-beatmaps.jpg)
+
+**本地谱面** · 沉浸式舞台视图，谱面属性、操作与音乐播放一体化
+
+[![本地谱面](./docs/screenshots/local-maps.jpg)](./docs/screenshots/local-maps.jpg)
+
+**收藏夹** · 图池按图位（NM/HD/DT…）练习，附个人成绩记录与缺失补齐
+
+[![收藏夹](./docs/screenshots/collections.jpg)](./docs/screenshots/collections.jpg)
 
 ## 功能概览
 
 | 功能 | 说明 |
 | --- | --- |
 | 在线谱面 | 搜索、筛选、舞台预览、批量下载、多镜像回退与失败重试 |
-| 收藏与社区 | Stable／lazer 收藏读取、Stable 写回、分享码、BeatmapHub 曲包发现与发布 |
+| 收藏与社区 | Stable／lazer 收藏差异预览、补齐与写回、导出给 lazer、BeatmapHub 曲包发现与发布 |
 | 比赛与练习 | OPP URI 图池导入、个人标签／笔记／成绩记录、Trainer 谱面生成与预览 |
+| 游戏内覆盖 | 热键呼出 HUD 与 Direct 面板、多人自动补缺（osu! IRC）、tosu 内嵌渲染，详见 [游戏内覆盖](./docs/游戏内覆盖.md) |
 | 相似谱面与分析 | Standard／Mania 本地数据集检索、最近成绩／BP 推荐、技能分析与 PP 计算 |
 | 本地资源 | Stable／lazer 谱面与皮肤浏览、增量索引、导出、Skin Workshop 与空间管理 |
+| 歌单导入 | 网易云音乐、QQ 音乐、Apple Music 公开歌单与文本列表，匹配、试听并写入收藏夹 |
 | 音乐与回放 | 本地谱库播放器、悬浮迷你播放器、实时回放预览、o!rdr 与 Danser 渲染 |
 | 账号与直播 | osu! OAuth、玩家资料与成绩、游戏会话记录、tosu／歌词／OBS 联动 |
 
-v0.5.0 的完整变化见[版本记录](./docs/版本变更记录.md#v050)。
+登录 osu! 后，可在标题栏点击「快速反馈」提交问题或建议。请勿填写密码或令牌。开发者可使用 [PackHub 相似谱面 API](https://l1rics.xyz/docs/similarity-api.md) 查询单谱面或玩家 BP 推荐。
+
+v0.7.0 的完整变化见[版本记录](./docs/版本变更记录.md#v070)。
 
 ## 开始使用
 
@@ -39,7 +57,7 @@ v0.5.0 的完整变化见[版本记录](./docs/版本变更记录.md#v050)。
 从 [Releases](https://github.com/osuplusplus/OPP/releases/latest) 选择对应平台的资源：
 
 - **Windows x64**：`OPP_<版本>_windows_x64_portable.exe` 为免安装便携版，`*_setup.exe` 为安装包。运行需要 WebView2 Runtime；便携版支持应用内下载更新、原路径替换和自动重启。
-- **Linux**：提供 AppImage 与 deb。运行依赖、客户端启动命令和 Wayland 排错见 [Linux 使用与构建](./docs/Linux.md)。
+- **Linux**：提供 AppImage 与 deb，Arch 系可经 AUR 安装 `opp-bin`。运行依赖、客户端启动命令和 Wayland 排错见 [Linux 使用与构建](./docs/Linux.md)。
 
 ### 首次配置
 
@@ -58,9 +76,13 @@ v0.5.0 的完整变化见[版本记录](./docs/版本变更记录.md#v050)。
 
 ## 本地开发与贡献
 
+最新开发代码在 `dev`，新功能和修复都从该分支开始。只有发布正式版本时才将通过验收的代码合入 `main`。
+
 准备 Node.js 22+、pnpm 11+、Rust stable 及对应平台依赖后运行：
 
 ```bash
+git switch dev
+git pull --ff-only
 pnpm install
 pnpm tauri dev
 ```
@@ -77,3 +99,12 @@ pnpm tauri dev
 感谢早期用户 [Rinne_0](https://osu.ppy.sh/users/11511458) 和 [Ribet](https://osu.ppy.sh/users/19140906) 持续参与测试与反馈，以及所有上游维护者、贡献者和社区用户。图标原型为 NekoArc，由 **9** 绘制。
 
 OPP 使用 [MIT License](./LICENSE)；第三方声明见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
+
+自26/11/18之后的此页面访客数
+
+<div align="center">
+
+[![views](https://count.getloli.com/@OPP?theme=gelbooru&padding=7&offset=0&align=center&scale=1.0&pixelated=1&darkmode=auto)]
+
+</div>
+

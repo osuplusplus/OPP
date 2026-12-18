@@ -1,10 +1,7 @@
+import { useOppReducedMotion } from "../../shared/lib/motionPreference";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Check, X } from "lucide-react";
 import { Button } from "../../shared/components/ui";
-import {
-  COMMUNITY_GROUP_MESSAGE,
-  COMMUNITY_GROUP_NUMBER,
-} from "../../shared/constants/community";
 import { onboardingSteps, type OnboardingStep } from "./tourContent";
 
 interface TargetBox {
@@ -74,6 +71,7 @@ export function OnboardingTour({
   onClose: () => void;
   steps?: OnboardingStep[];
 }) {
+  const reduced = useOppReducedMotion() || reduceMotion;
   const [stepIndex, setStepIndex] = useState(0);
   const [targetBox, setTargetBox] = useState<TargetBox | null>(null);
   const [panelPosition, setPanelPosition] = useState<PanelPosition | null>(null);
@@ -87,28 +85,44 @@ export function OnboardingTour({
   }, []);
 
   useLayoutEffect(() => {
-    let frame = 0;
-    let settleTimer = 0;
     const restoreExpandedState = expandForStep(step);
 
-    const updatePosition = () => {
-      const target = findStepTarget(step);
+    const target = findStepTarget(step);
+    target?.scrollIntoView({
+      block: "nearest",
+      behavior: reduced ? "auto" : "smooth",
+    });
+
+    /*
+     * 每帧同步定位：滚动、窗口 resize、失焦恢复、全屏切换等任何布局变化
+     * 都会在下一帧（≤16ms）被纠正。之前的事件驱动方案（scroll/resize 监听
+     * + left/top 过渡动画）在连续滚动时永远滞后于实际位置，表现为引导浮层偏移。
+     * 值没有变化时跳过 setState，静止时零开销。
+     */
+    let frame = 0;
+    let lastKey = "";
+    const syncPosition = () => {
+      const current = findStepTarget(step);
       const panel = panelRef.current;
       const panelWidth = panel?.offsetWidth ?? Math.min(400, window.innerWidth - 32);
       const panelHeight = panel?.offsetHeight ?? 280;
       const margin = 16;
       const gap = 18;
 
-      if (!target) {
-        setTargetBox(null);
-        setPanelPosition({
-          left: Math.max(margin, (window.innerWidth - panelWidth) / 2),
-          top: Math.max(margin, (window.innerHeight - panelHeight) / 2),
-        });
+      if (!current) {
+        const key = `center:${window.innerWidth}x${window.innerHeight}:${panelWidth}x${panelHeight}`;
+        if (key !== lastKey) {
+          lastKey = key;
+          setTargetBox(null);
+          setPanelPosition({
+            left: Math.max(margin, (window.innerWidth - panelWidth) / 2),
+            top: Math.max(margin, (window.innerHeight - panelHeight) / 2),
+          });
+        }
         return;
       }
 
-      const rect = target.getBoundingClientRect();
+      const rect = current.getBoundingClientRect();
       const padding = 6;
       const box = {
         left: clamp(rect.left - padding, 4, window.innerWidth - 5),
@@ -118,7 +132,6 @@ export function OnboardingTour({
       };
       box.width = Math.max(1, Math.min(window.innerWidth - box.left - 4, rect.width + padding * 2));
       box.height = Math.max(1, Math.min(window.innerHeight - box.top - 4, rect.height + padding * 2));
-      setTargetBox(box);
 
       const spaceRight = window.innerWidth - (box.left + box.width);
       const spaceLeft = box.left;
@@ -137,26 +150,24 @@ export function OnboardingTour({
           : Math.max(margin, above);
         left = clamp(box.left + box.width / 2 - panelWidth / 2, margin, window.innerWidth - panelWidth - margin);
       }
-      setPanelPosition({ left, top });
+
+      const key = `${box.left},${box.top},${box.width},${box.height},${left},${top}`;
+      if (key !== lastKey) {
+        lastKey = key;
+        setTargetBox(box);
+        setPanelPosition({ left, top });
+      }
     };
 
-    const target = findStepTarget(step);
-    target?.scrollIntoView({
-      block: "nearest",
-      behavior: reduceMotion ? "auto" : "smooth",
+    frame = window.requestAnimationFrame(function tick() {
+      syncPosition();
+      frame = window.requestAnimationFrame(tick);
     });
-    frame = window.requestAnimationFrame(updatePosition);
-    settleTimer = window.setTimeout(updatePosition, reduceMotion ? 0 : 260);
-    window.addEventListener("resize", updatePosition);
-    document.addEventListener("scroll", updatePosition, true);
     return () => {
       window.cancelAnimationFrame(frame);
-      window.clearTimeout(settleTimer);
-      window.removeEventListener("resize", updatePosition);
-      document.removeEventListener("scroll", updatePosition, true);
       restoreExpandedState();
     };
-  }, [reduceMotion, step]);
+  }, [reduced, step]);
 
   useEffect(() => {
     const panel = panelRef.current;
@@ -190,7 +201,15 @@ export function OnboardingTour({
   const goNext = () => finalStep ? onClose() : setStepIndex((value) => value + 1);
 
   return (
-    <div className="fixed inset-0 z-[260]" data-testid="onboarding-tour">
+    <div
+      className="fixed inset-0 z-[260]"
+      data-testid="onboarding-tour"
+      onMouseDown={(event) => {
+        // 中键默认行为是自动滚动（autoscroll），会让引导下的页面滚走。
+        // 定位每帧同步后位置不会错，但滚动本身对引导毫无意义，直接屏蔽。
+        if (event.button === 1) event.preventDefault();
+      }}
+    >
       <div aria-hidden="true" className={`absolute inset-0 ${targetBox ? "" : "bg-black/65"}`} />
       {targetBox ? (
         <div
@@ -200,7 +219,6 @@ export function OnboardingTour({
             height: targetBox.height,
             left: targetBox.left,
             top: targetBox.top,
-            transition: reduceMotion ? "none" : "all 180ms ease",
             width: targetBox.width,
           }}
         />
@@ -216,7 +234,7 @@ export function OnboardingTour({
           left: panelPosition?.left ?? 16,
           opacity: panelPosition ? 1 : 0,
           top: panelPosition?.top ?? 16,
-          transition: reduceMotion ? "none" : "left 180ms ease, top 180ms ease, opacity 120ms ease",
+          transition: reduced ? undefined : "opacity 120ms ease",
         }}
         tabIndex={-1}
       >
@@ -225,7 +243,7 @@ export function OnboardingTour({
             <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[var(--theme-primary)]">
               {eyebrow} · {stepIndex + 1}/{steps.length}
             </p>
-            <h2 className="mt-2 text-xl font-semibold text-white" id="onboarding-title">{step.title}</h2>
+            <h2 key={stepIndex} className="opp-motion-arrive mt-2 text-xl font-semibold text-white" id="onboarding-title">{step.title}</h2>
           </div>
           <button
             aria-label="关闭新手引导"
@@ -236,15 +254,7 @@ export function OnboardingTour({
             <X className="size-4" />
           </button>
         </div>
-        <p className="mt-4 text-sm leading-6 text-slate-300" id="onboarding-description">{step.description}</p>
-        {finalStep ? (
-          <div className="mt-4 rounded-lg border border-white/[0.09] bg-white/[0.035] px-3.5 py-3 text-xs leading-5 text-slate-400">
-            <p>{COMMUNITY_GROUP_MESSAGE}</p>
-            <p className="mt-1 text-slate-300">
-              交流群：<span className="select-all font-mono font-semibold text-[var(--theme-primary-light)]">{COMMUNITY_GROUP_NUMBER}</span>
-            </p>
-          </div>
-        ) : null}
+        <p key={stepIndex} className="opp-motion-arrive mt-4 text-sm leading-6 text-slate-300" id="onboarding-description">{step.description}</p>
         {step.example ? (
           <div className="mt-4 rounded-lg border border-[var(--theme-primary-soft)] bg-[var(--theme-primary-muted)] px-3.5 py-3">
             <p className="text-xs font-semibold text-[var(--theme-primary-light)]">操作示例</p>
@@ -254,7 +264,7 @@ export function OnboardingTour({
         <div aria-hidden="true" className="mt-5 flex gap-1">
           {steps.map((item, index) => (
             <span
-              className={`h-1 flex-1 rounded-full ${index <= stepIndex ? "bg-[var(--theme-primary)]" : "bg-white/[0.1]"}`}
+              className={`h-1 flex-1 rounded-full transition-colors duration-150 ${index <= stepIndex ? "bg-[var(--theme-primary)]" : "bg-white/[0.1]"}`}
               key={item.title}
             />
           ))}

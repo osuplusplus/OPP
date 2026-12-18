@@ -1,11 +1,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MusicPlayer } from "./MusicPlayer";
 import { acceptMusicState } from "./api";
 import { emptyMusicState, musicDesktop } from "../../shared/lib/musicTauri";
 import type { MusicState } from "../../shared/types/music";
 import { MusicQueue } from "./MusicQueue";
+import { StageMusicSourceContext, useStageMusicSource, type StageMusicSource } from "./stageMusicSource";
+import { createStageQuery } from "../local-analysis/stageModel";
 
 vi.mock("../../shared/lib/musicTauri", async (original) => {
   const real = await original<typeof import("../../shared/lib/musicTauri")>();
@@ -33,8 +36,9 @@ describe("local player panel", () => {
     expect(scroll.firstElementChild).toHaveStyle({ height: "48000px" });
   });
   it("adds the selected map and plays a collection using resource references", async () => {
-    render(<MusicPlayer client="lazer" resourceId="map" />);
-    await userEvent.click(screen.getByRole("button", { name: "展开播放列表" }));
+    const stageSource = { client: "lazer" as const, resourceId: "map", query: createStageQuery("lazer", "osu") };
+    render(<MusicPlayer stageSource={stageSource} />);
+    await userEvent.click(screen.getByRole("button", { name: "本地谱面播放器" }));
     await screen.findByRole("option", { name: "收藏夹 · 喜欢" });
     await userEvent.click(screen.getByRole("button", { name: "将当前谱面加入播放列表" }));
     expect(musicDesktop.setQueue).toHaveBeenCalledWith({ client: "lazer", resource_id: "map", append: true });
@@ -43,14 +47,47 @@ describe("local player panel", () => {
     expect(musicDesktop.setQueue).toHaveBeenCalledWith({ collection_id: "favorite" });
   });
   it("ignores stale events and keeps playing when the viewed map changes", async () => {
-    const current = snapshot({ playing: true, total: 1, current: { id: "online:1", title: "正在播放", artist: "曲师", clients: ["stable","lazer"] } });
+    const current = snapshot({ playing: true, total: 1, current: { id: "online:1", title: "本地曲目", artist: "曲师", clients: ["stable","lazer"] } });
     acceptMusicState(current); vi.mocked(musicDesktop.state).mockResolvedValue(current);
-    const { rerender } = render(<MusicPlayer client="stable" resourceId="a" />);
-    await screen.findByText("正在播放");
+    const { rerender } = render(<MusicPlayer stageSource={{ client: "stable", resourceId: "a", query: createStageQuery("stable", "osu") }} />);
+    const user = userEvent.setup();
+    const trigger = screen.getByRole("button", { name: "本地谱面播放器" });
+    await user.click(trigger);
+    await screen.findByText("本地曲目");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "本地谱面播放器" })).not.toBeInTheDocument();
+    await waitFor(() => expect(trigger).toHaveFocus());
     act(() => acceptMusicState({ ...current, version: current.version - 1, playing: false }));
-    rerender(<MusicPlayer client="lazer" resourceId="b" />);
+    rerender(<MusicPlayer stageSource={{ client: "lazer", resourceId: "b", query: createStageQuery("lazer", "osu") }} />);
+    await user.click(trigger);
     expect(screen.getByRole("button", { name: "暂停音乐" })).toBeEnabled();
     expect(musicDesktop.control).not.toHaveBeenCalled(); expect(musicDesktop.setQueue).not.toHaveBeenCalled();
+  });
+  it("plays the active stage filter and drops stage actions after leaving the page", async () => {
+    const query = { ...createStageQuery("stable", "osu"), search: "xi" };
+    const source = { client: "stable" as const, resourceId: "local:1", query };
+    function Stage() {
+      useStageMusicSource(source);
+      return null;
+    }
+    function Workspace({ local }: { local: boolean }) {
+      const [stageSource, setStageSource] = useState<StageMusicSource | null>(null);
+      return (
+        <StageMusicSourceContext.Provider value={setStageSource}>
+          <MusicPlayer stageSource={stageSource} />
+          {local && <Stage />}
+        </StageMusicSourceContext.Provider>
+      );
+    }
+    const user = userEvent.setup();
+    const { rerender } = render(<Workspace local />);
+    await user.click(screen.getByRole("button", { name: "本地谱面播放器" }));
+    await user.selectOptions(screen.getByLabelText("歌曲来源"), "results");
+    await user.click(screen.getByRole("button", { name: "播放所选来源" }));
+    expect(musicDesktop.setQueue).toHaveBeenCalledWith({ query });
+    rerender(<Workspace local={false} />);
+    expect(screen.getByLabelText("歌曲来源")).toHaveValue("all");
+    expect(screen.queryByRole("button", { name: "将当前谱面加入播放列表" })).not.toBeInTheDocument();
   });
   it("controls mini expansion, pinning and restoration without restarting playback", async () => {
     render(<MusicPlayer mini />);
@@ -76,9 +113,8 @@ describe("local player panel", () => {
     const playing = snapshot({ duration: 180, total: 1, current: { id: "online:1", title: "测试歌曲", artist: "曲师", clients: ["stable"] } });
     acceptMusicState(playing); vi.mocked(musicDesktop.state).mockResolvedValue(playing);
     vi.mocked(musicDesktop.queue).mockResolvedValue({ items: [playing.current!], total: 1, version: 0 });
-    render(<MusicPlayer />); await userEvent.click(screen.getByRole("button", { name: "展开播放列表" }));
+    render(<MusicPlayer />); await userEvent.click(screen.getByRole("button", { name: "本地谱面播放器" }));
     fireEvent.change(screen.getByLabelText("音乐播放进度"), { target: { value: "60" } });
-    fireEvent.pointerUp(screen.getByLabelText("音乐播放进度"));
     await waitFor(() => expect(musicDesktop.control).toHaveBeenCalledWith({ action: "seek", seconds: 60 }));
     await userEvent.click(await screen.findByRole("button", { name: "移除 测试歌曲" }));
     expect(musicDesktop.control).toHaveBeenCalledWith({ action: "remove", id: "online:1" });

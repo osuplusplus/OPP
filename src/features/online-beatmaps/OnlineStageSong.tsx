@@ -1,19 +1,19 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Download, Heart, Headphones, Pause, ListMusic, ImageIcon, ExternalLink, ScanSearch, Search, Ellipsis } from "lucide-react";
+import { Download, Heart, Headphones, Pause, ListMusic, ImageIcon, ExternalLink, ScanSearch, Ellipsis, Square, SquareCheck } from "lucide-react";
 import type { OnlineBeatmapset, Ruleset } from "../../shared/types/osu";
 import { durationLabel, normalizePreviewUrl } from "./filters";
-import { displayArtist, displayTitle } from "./stageModel";
+import { displayArtist, displayTitle, type StageSearchField } from "./stageModel";
 import { useQuietScrollbar } from "./useQuietScrollbar";
 import { dateOnly } from "../../shared/lib/format";
 import { LocalSetBadge, LocalDifficultyBadge } from "./localPresence";
 import { useOnlineLocalPresence } from "./useOnlineLocalPresence";
 import { OnlineStatusBadge } from "./OnlineStatusBadge";
 
-export function OnlineStageSong({ set, ruleset, playing, busy, loading, onPreview, onDownload, onDetails, onCollect, onVisualPreview, onSimilar, onWebsite, onDifficultyWebsite, onSearchTitle, initialBeatmapId }: {
-  set: OnlineBeatmapset; ruleset: Ruleset | null; playing: boolean; busy: boolean; loading: boolean;
-  onPreview: () => void; onDownload: () => void; onDetails: () => void; onCollect: () => void; onVisualPreview: () => void; onSimilar: (id: number, ruleset: Ruleset) => void; onWebsite: () => void;
+export function OnlineStageSong({ set, ruleset, playing, loading, queued, onPreview, onDownload, onToggleSelection, onDetails, onCollect, onVisualPreview, onSimilar, onWebsite, onDifficultyWebsite, onSearch, initialBeatmapId }: {
+  set: OnlineBeatmapset; ruleset: Ruleset | null; playing: boolean; loading: boolean; queued: boolean;
+  onPreview: () => void; onDownload: () => void; onToggleSelection: () => void; onDetails: () => void; onCollect: () => void; onVisualPreview: () => void; onSimilar: (id: number, ruleset: Ruleset) => void; onWebsite: () => void;
   initialBeatmapId?: number | null;
-  onDifficultyWebsite: (id: number, mode: Ruleset) => void; onSearchTitle: () => void;
+  onDifficultyWebsite: (id: number, mode: Ruleset) => void; onSearch: (field: StageSearchField) => void;
 }) {
   const presence = useOnlineLocalPresence([set]);
   const [difficultyId, setDifficultyId] = useState<number | null>(initialBeatmapId ?? null);
@@ -33,8 +33,9 @@ export function OnlineStageSong({ set, ruleset, playing, busy, loading, onPrevie
   const number = (value?: number) => value == null || !Number.isFinite(value) ? "—" : Number(value.toFixed(2)).toString();
   return <div className="online-stage-song">
     <div className="online-song-heading"><div className="online-song-meta"><OnlineStatusBadge status={set.status} /><LocalSetBadge set={set} presence={presence} /><span>BID {difficulty?.id ?? "—"}</span><button aria-label="打开当前难度官网" title="打开当前难度官网" disabled={!difficulty} onClick={() => { if (difficulty) onDifficultyWebsite(difficulty.id, difficulty.mode); }}><ExternalLink /></button>{loading ? <span>正在读取详情…</span> : null}</div>
-      <p>{displayArtist(set)}</p><div className="online-song-title"><h1 title={displayTitle(set)}>{displayTitle(set)}</h1><button aria-label="搜索同名" title="搜索同名" onClick={onSearchTitle}><Search /></button></div>
-      <div className="online-song-credits"><small>谱师 <strong>{set.creator}</strong></small><small>上架 {dateOnly(set.ranked_date)}</small><small>上传 {dateOnly(set.submitted_date)}</small></div>
+      <p><button type="button" className="online-song-search" title="按艺术家筛选" onClick={() => onSearch("artist")}>{displayArtist(set)}</button></p>
+      <h1><button type="button" className="online-song-search" title={`按歌曲名筛选：${displayTitle(set)}`} onClick={() => onSearch("title")}>{displayTitle(set)}</button></h1>
+      <div className="online-song-credits"><small>谱师 <strong><button type="button" className="online-song-search" title="按谱师筛选" onClick={() => onSearch("mapper")}>{set.creator}</button></strong></small><small>上架 {dateOnly(set.ranked_date)}</small><small>上传 {dateOnly(set.submitted_date)}</small></div>
     </div>
     <div className="online-difficulties online-quiet-scroll" onScroll={onDifficultyScroll} role="tablist" aria-label="谱面难度">
       {difficulties.map((item, index) => <button key={item.id} role="tab" aria-selected={item.id === difficulty?.id} tabIndex={item.id === difficulty?.id ? 0 : -1} title={`${item.mode} · ${item.version}`} onClick={() => setDifficultyId(item.id)} onKeyDown={(event) => {
@@ -60,7 +61,8 @@ export function OnlineStageSong({ set, ruleset, playing, busy, loading, onPrevie
     ].map(([key, label, value]) => <div key={key} data-metric={key}><span>{label}</span><strong>{value}</strong></div>)}</div> : <p className="online-notice">暂无难度数据，可打开完整详情重试。</p>}
     <div className="online-song-actions">
       <button aria-label={playing ? "暂停试听" : "试听"} disabled={!normalizePreviewUrl(set.preview_url)} onClick={onPreview}>{playing ? <Pause /> : <Headphones />}{playing ? "暂停试听" : "试听"}</button>
-      <button className="is-primary" disabled={busy || set.availability?.download_disabled} title={set.availability?.download_disabled ? "该谱面禁止下载" : "下载谱面集"} onClick={onDownload}><Download />下载</button>
+      <button className="is-primary" disabled={set.availability?.download_disabled} title={set.availability?.download_disabled ? "该谱面禁止下载" : "下载谱面集"} onClick={onDownload}><Download />下载</button>
+      <button className="online-selection-toggle" type="button" aria-pressed={queued} disabled={!queued && set.availability?.download_disabled} onClick={onToggleSelection}>{queued ? <SquareCheck /> : <Square />}{queued ? "已选中" : "选中"}</button>
       <button onClick={onCollect}><Heart />收藏</button>
       <div className="online-song-more" ref={more} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setMoreOpen(false); }} onKeyDown={(event) => { if (event.key === "Escape") { setMoreOpen(false); moreButton.current?.focus(); } }}>
         <button ref={moreButton} aria-label="更多功能" title="更多功能" aria-expanded={moreOpen} aria-controls={moreId} onClick={() => setMoreOpen(!moreOpen)}><Ellipsis /></button>

@@ -1,5 +1,5 @@
 import { forwardRef } from "react";
-import type { ButtonHTMLAttributes, HTMLAttributes, InputHTMLAttributes, ReactElement, ReactNode, SelectHTMLAttributes } from "react";
+import type { ButtonHTMLAttributes, HTMLAttributes, InputHTMLAttributes, ReactElement, ReactNode } from "react";
 import * as TooltipPrimitive from "@radix-ui/react-tooltip";
 import * as Switch from "@radix-ui/react-switch";
 import { cva, type VariantProps } from "class-variance-authority";
@@ -43,14 +43,6 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(({ className, ...p
   <input className={cn("opp-input", className)} data-slot="input" ref={ref} {...props} />
 ));
 Input.displayName = "Input";
-
-export type SelectProps = SelectHTMLAttributes<HTMLSelectElement>;
-
-// Select 与 Input 保持相同的尺寸、焦点环和主题适配。
-export const Select = forwardRef<HTMLSelectElement, SelectProps>(({ className, ...props }, ref) => (
-  <select className={cn("opp-input", className)} data-slot="select" ref={ref} {...props} />
-));
-Select.displayName = "Select";
 
 export function Button({
   className,
@@ -151,7 +143,7 @@ export function EmptyState({
   action?: ReactNode;
 }) {
   return (
-    <Card className="grid min-h-64 place-items-center p-8 text-center">
+    <Card className="opp-motion-arrive grid min-h-64 place-items-center p-8 text-center">
       <div className="max-w-md">
         <div className="mx-auto mb-4 grid size-11 place-items-center border-y border-[var(--line-strong)] text-[var(--theme-primary)]">
           {icon ?? <AlertCircle className="size-5" />}
@@ -216,7 +208,7 @@ export function Tooltip({
         <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
         <TooltipPrimitive.Portal>
           <TooltipPrimitive.Content
-            className="opp-floating z-[200] max-w-xs px-3 py-2 text-xs leading-5 text-slate-200"
+            className="opp-tooltip opp-floating z-[200] max-w-xs px-3 py-2 text-xs leading-5 text-slate-200"
             data-slot="tooltip-content"
             side={side}
             sideOffset={7}

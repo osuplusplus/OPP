@@ -1,3 +1,5 @@
+import { useId } from "react";
+import { SelectionIndicator } from "./SelectionIndicator";
 import type { OsuClient } from "../types/osu";
 import { cn } from "../lib/cn";
 
@@ -13,6 +15,7 @@ export function ClientSwitch({
   value: OsuClient;
   onChange: (client: OsuClient) => void;
 }) {
+  const group = useId();
   return (
     <div
       aria-label="osu! 客户端"
@@ -33,6 +36,7 @@ export function ClientSwitch({
           type="button"
         >
           {client.label}
+          {value === client.value && <SelectionIndicator group={group} />}
         </button>
       ))}
     </div>

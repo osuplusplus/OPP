@@ -19,7 +19,7 @@ use std::{
 use std::os::windows::process::CommandExt;
 
 use chrono::Utc;
-use tauri::{AppHandle, Emitter, State};
+use tauri::State;
 use uuid::Uuid;
 
 use crate::{
@@ -32,12 +32,14 @@ use crate::{
     state::AppState,
 };
 
+// Windows 子进程启动标志：不弹出控制台窗口。
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 use discovery::{ffmpeg_available, find_danser, list_profiles_for, resolve_danser_path};
 
 /// 返回可用的 FFmpeg 可执行文件路径解析
+/// 优先级：用户设置 > PATH > danser 所在目录（含 ffmpeg/ 子目录）。
 pub fn resolve_ffmpeg_path(
     saved_ffmpeg: Option<&str>,
     saved_danser: Option<&str>,
@@ -74,6 +76,7 @@ fn command_error(code: &str, message: impl Into<String>) -> CommandError {
     CommandError::new(code, message.into())
 }
 
+/// 启动前解析 danser 路径（PATH 优先，回退用户配置，见 `discovery` 模块）。
 fn resolve_danser(state: &AppState) -> CommandResult<PathBuf> {
     let saved = state.store.settings_snapshot()?.danser_executable_path;
     resolve_danser_path(saved.as_deref()).ok_or_else(|| {
@@ -87,6 +90,7 @@ fn resolve_danser(state: &AppState) -> CommandResult<PathBuf> {
 #[tauri::command]
 /// 供前端调用的 Tauri 命令：读取当前状态或详情。
 /// 前端输入在命令层反序列化；失败统一通过 `CommandResult` 返回可展示的原因。
+/// 一次性探测可执行文件、FFmpeg 与 profile 列表，并给出可展示的就绪文案。
 pub async fn get_danser_status(state: State<'_, AppState>) -> CommandResult<DanserStatus> {
     let saved = state.store.settings_snapshot()?.danser_executable_path;
     crate::infrastructure::tasks::blocking_io("get_danser_status", move || {
@@ -114,6 +118,7 @@ pub async fn get_danser_status(state: State<'_, AppState>) -> CommandResult<Dans
 #[tauri::command]
 /// 供前端调用的 Tauri 命令：列出可用资源。
 /// 前端输入在命令层反序列化；失败统一通过 `CommandResult` 返回可展示的原因。
+/// 未找到 danser 时报 `DANSER_NOT_FOUND`，而不是返回空列表。
 pub async fn list_danser_profiles(state: State<'_, AppState>) -> CommandResult<Vec<String>> {
     let saved = state.store.settings_snapshot()?.danser_executable_path;
     crate::infrastructure::tasks::blocking_io("list_danser_profiles", move || {
@@ -125,6 +130,8 @@ pub async fn list_danser_profiles(state: State<'_, AppState>) -> CommandResult<V
     .await?
 }
 
+/// 校验渲染偏好：数值范围、`mods` 与 `mods2` 互斥、`sPatch` 必须为 JSON 对象等。
+/// 入队时与每次启动渲染前都会执行，保证队列中积压的任务也满足约束。
 fn validate_preferences(input: &DanserRenderPreferences) -> CommandResult<()> {
     if !(0.1..=4.0).contains(&input.speed) || !(0.1..=4.0).contains(&input.pitch) {
         return Err(command_error(
@@ -240,6 +247,7 @@ fn unique_output_name(directory: &Path, replay_path: &str) -> String {
     format!("{base}-{}", Uuid::new_v4())
 }
 
+/// 递归合并 JSON：双方都是对象时逐键下沉，其余情况补丁值直接覆盖目标值。
 fn merge_json(target: &mut serde_json::Value, patch: serde_json::Value) {
     match (target, patch) {
         (serde_json::Value::Object(target), serde_json::Value::Object(patch)) => {
@@ -251,6 +259,9 @@ fn merge_json(target: &mut serde_json::Value, patch: serde_json::Value) {
     }
 }
 
+/// 生成启动时通过 `-sPatch` 传给 danser 的运行时 settings 覆盖：谱面、皮肤与
+/// 回放目录、录制参数，以及按编码器选择的质量键（CQ/Quality/CRF）。
+/// 用户的 `settings_patch` 最后合并，可覆盖以上任意字段。
 fn runtime_settings_patch(task: &DanserTask) -> CommandResult<String> {
     let replay = Path::new(&task.replay_path);
     let replay_directory = replay.parent().unwrap_or(Path::new("."));
@@ -297,6 +308,7 @@ fn runtime_settings_patch(task: &DanserTask) -> CommandResult<String> {
         .map_err(|error| command_error("DANSER_PATCH_FAILED", error.to_string()))
 }
 
+/// 组装 danser CLI 参数：只追加显式设置或非默认的值，避免覆盖 profile 中的配置。
 fn build_arguments(task: &DanserTask, output: &Path) -> CommandResult<Vec<String>> {
     validate_preferences(&task.preferences)?;
     let input = &task.preferences;
@@ -380,6 +392,7 @@ fn parse_progress(line: &str) -> Option<u8> {
     digits.parse::<u8>().ok().map(|value| value.min(100))
 }
 
+/// 起独立线程持续读取子进程输出行并送入通道，防止管道缓冲区写满阻塞 danser。
 fn forward_lines<R: Read + Send + 'static>(stream: Option<R>, sender: mpsc::Sender<String>) {
     if let Some(stream) = stream {
         std::thread::spawn(move || {
@@ -390,6 +403,8 @@ fn forward_lines<R: Read + Send + 'static>(stream: Option<R>, sender: mpsc::Send
     }
 }
 
+/// 按文件主干（忽略扩展名）在目录中查找渲染开始之后修改的产物并取最新一个；
+/// 产物扩展名（.mp4/.avi 等）由 danser 决定，事先未知。
 fn find_output(stem: &Path, started: SystemTime) -> Option<PathBuf> {
     let parent = stem.parent()?;
     let name = stem.file_name()?.to_str()?;
@@ -406,6 +421,7 @@ fn find_output(stem: &Path, started: SystemTime) -> Option<PathBuf> {
         .map(|(_, path)| path)
 }
 
+/// 把 danser 产物转存到导出目录：优先 rename，跨设备失败时回退 copy 后删除源文件。
 fn export_output(source: &Path, directory: &Path) -> CommandResult<PathBuf> {
     let file_name = source
         .file_name()
@@ -436,6 +452,8 @@ fn export_output(source: &Path, directory: &Path) -> CommandResult<PathBuf> {
     }
 }
 
+/// 从最近的输出行倒序挑选失败原因：优先含 panic/fatal/error/failed 的行，
+/// 否则取最后一条非空行，都没有时使用退出码等兜底文案。
 fn failure_detail(lines: &VecDeque<String>, fallback: impl ToString) -> String {
     const IMPORTANT: [&str; 4] = ["panic:", "fatal", "error:", "failed"];
     lines
@@ -450,10 +468,10 @@ fn failure_detail(lines: &VecDeque<String>, fallback: impl ToString) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
-fn emit(app: &AppHandle, job: &DanserRenderJob) {
-    let _ = app.emit(
+fn emit(job: &DanserRenderJob) {
+    opp_core::emit(
         "danser-render-progress",
-        DanserRenderProgress {
+        &DanserRenderProgress {
             id: job.id.clone(),
             replay_path: job.replay_path.clone(),
             status: job.status.clone(),
@@ -465,21 +483,17 @@ fn emit(app: &AppHandle, job: &DanserRenderJob) {
     );
 }
 
-fn update_job(
-    runtime: &DanserRuntime,
-    app: &AppHandle,
-    id: &str,
-    update: impl FnOnce(&mut DanserRenderJob),
-) {
+fn update_job(runtime: &DanserRuntime, id: &str, update: impl FnOnce(&mut DanserRenderJob)) {
     if let Ok(mut jobs) = runtime.jobs.lock()
         && let Some(job) = jobs.iter_mut().find(|job| job.id == id)
     {
         update(job);
-        emit(app, job);
+        emit(job);
     }
 }
 
-fn remove_cancelled_job(runtime: &DanserRuntime, app: &AppHandle, id: &str) {
+/// 从任务列表移除指定任务，并以 cancelled 状态向前端广播一次终态。
+fn remove_cancelled_job(runtime: &DanserRuntime, id: &str) {
     let removed = runtime.jobs.lock().ok().and_then(|mut jobs| {
         let index = jobs.iter().position(|job| job.id == id)?;
         Some(jobs.remove(index))
@@ -488,7 +502,7 @@ fn remove_cancelled_job(runtime: &DanserRuntime, app: &AppHandle, id: &str) {
         job.status = "cancelled".into();
         job.description = "已从队列移除".into();
         job.queue_position = None;
-        emit(app, &job);
+        emit(&job);
     }
 }
 
@@ -558,9 +572,10 @@ fn stage_lazer_task(
     Ok(())
 }
 
+/// 执行单个渲染任务的全流程：校验回放、按客户端暂存资源、启动 danser 子进程，
+/// 随后轮询输出解析进度、响应取消请求并收集产物。同步阻塞，由 worker 线程调用。
 fn execute_task(
     runtime: &DanserRuntime,
-    app: &AppHandle,
     task: &DanserTask,
     executable: &Path,
     export_directory: &Path,
@@ -572,7 +587,7 @@ fn execute_task(
     if let Err(error) =
         crate::features::game_session::validate_replay_file(Path::new(&task.replay_path))
     {
-        update_job(runtime, app, &task.id, |job| {
+        update_job(runtime, &task.id, |job| {
             job.status = "failed".into();
             job.description = error.message;
         });
@@ -581,7 +596,7 @@ fn execute_task(
     if task.client == LocalClient::Lazer
         && let Err(error) = stage_lazer_task(local_analysis, &mut task)
     {
-        update_job(runtime, app, &task.id, |job| {
+        update_job(runtime, &task.id, |job| {
             job.status = "failed".into();
             job.description = error.message;
         });
@@ -592,7 +607,7 @@ fn execute_task(
     // Linux：danser 的输出目录由 settings 的 Recording.OutputDir 决定
     #[cfg(not(windows))]
     if let Err(error) = ensure_opp_profile(&task.preferences, export_directory) {
-        update_job(runtime, app, &task.id, |job| {
+        update_job(runtime, &task.id, |job| {
             job.status = "failed".into();
             job.description = error.message;
         });
@@ -601,14 +616,14 @@ fn execute_task(
     let args = match build_arguments(task, Path::new(&output_name)) {
         Ok(args) => args,
         Err(error) => {
-            update_job(runtime, app, &task.id, |job| {
+            update_job(runtime, &task.id, |job| {
                 job.status = "failed".into();
                 job.description = error.message;
             });
             return;
         }
     };
-    update_job(runtime, app, &task.id, |job| {
+    update_job(runtime, &task.id, |job| {
         job.status = "running".into();
         job.progress = 0;
         job.queue_position = None;
@@ -631,7 +646,7 @@ fn execute_task(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            update_job(runtime, app, &task.id, |job| {
+            update_job(runtime, &task.id, |job| {
                 job.status = "failed".into();
                 job.description = format!("无法启动 Danser：{error}");
             });
@@ -654,7 +669,7 @@ fn execute_task(
                 && last_progress != Some(progress)
             {
                 last_progress = Some(progress);
-                update_job(runtime, app, &task.id, |job| {
+                update_job(runtime, &task.id, |job| {
                     job.progress = progress;
                     job.description = format!("本地渲染 {progress}%");
                 });
@@ -668,7 +683,7 @@ fn execute_task(
         if cancelled {
             let _ = child.kill();
             let _ = child.wait();
-            remove_cancelled_job(runtime, app, &task.id);
+            remove_cancelled_job(runtime, &task.id);
             if let Ok(mut cancelled) = runtime.cancelled.lock() {
                 cancelled.remove(&task.id);
             }
@@ -688,19 +703,19 @@ fn execute_task(
                     .join(&output_name);
                 if let Some(path) = find_output(&render_stem, started) {
                     match export_output(&path, export_directory) {
-                        Ok(exported) => update_job(runtime, app, &task.id, |job| {
+                        Ok(exported) => update_job(runtime, &task.id, |job| {
                             job.status = "completed".into();
                             job.progress = 100;
                             job.description = "本地视频已导出".into();
                             job.output_path = Some(exported.display().to_string());
                         }),
-                        Err(error) => update_job(runtime, app, &task.id, |job| {
+                        Err(error) => update_job(runtime, &task.id, |job| {
                             job.status = "failed".into();
                             job.description = error.message;
                         }),
                     }
                 } else {
-                    update_job(runtime, app, &task.id, |job| {
+                    update_job(runtime, &task.id, |job| {
                         job.status = "failed".into();
                         job.description = "Danser 已退出，但未找到输出视频".into();
                     });
@@ -709,14 +724,14 @@ fn execute_task(
             }
             Ok(Some(status)) => {
                 let detail = failure_detail(&recent, format!("退出代码 {status}"));
-                update_job(runtime, app, &task.id, |job| {
+                update_job(runtime, &task.id, |job| {
                     job.status = "failed".into();
                     job.description = format!("Danser 渲染失败：{detail}");
                 });
                 return;
             }
             Err(error) => {
-                update_job(runtime, app, &task.id, |job| {
+                update_job(runtime, &task.id, |job| {
                     job.status = "failed".into();
                     job.description = format!("无法读取 Danser 状态：{error}");
                 });
@@ -727,9 +742,10 @@ fn execute_task(
     }
 }
 
+/// 启动渲染工作线程；`worker_running` 原子标志保证同一时刻只有一个消费者，
+/// 队列清空后线程自动退出，新任务入队后需再次调用才会继续消费。
 fn start_worker(
     runtime: Arc<DanserRuntime>,
-    app: AppHandle,
     executable: PathBuf,
     export_directory: PathBuf,
     local_analysis: Arc<LocalAnalysisService>,
@@ -737,7 +753,7 @@ fn start_worker(
     if runtime.worker_running.swap(true, Ordering::SeqCst) {
         return;
     }
-    tauri::async_runtime::spawn_blocking(move || {
+    opp_core::runtime::spawn_blocking(move || {
         loop {
             let task = runtime
                 .queue
@@ -746,6 +762,9 @@ fn start_worker(
                 .and_then(|mut queue| queue.pop_front());
             let Some(task) = task else {
                 runtime.worker_running.store(false, Ordering::SeqCst);
+                // 退出前二次检查：store(false) 与重新锁定队列之间可能又有任务入队，
+                // 或已有其他线程抢先重启 worker。队列仍空或已有新 worker 则退出，
+                // 否则本线程继续消费。
                 if runtime
                     .queue
                     .lock()
@@ -759,7 +778,6 @@ fn start_worker(
             };
             execute_task(
                 &runtime,
-                &app,
                 &task,
                 &executable,
                 &export_directory,
@@ -785,10 +803,10 @@ fn start_worker(
 #[tauri::command]
 /// 供前端调用的 Tauri 命令：完成该功能模块的业务操作。
 /// 前端输入在命令层反序列化；失败统一通过 `CommandResult` 返回可展示的原因。
+/// 批量入队：每个回放都通过校验（规则集、谱面索引、去重）后整批才写入队列。
 pub fn enqueue_danser_renders(
     request: DanserEnqueueRequest,
     state: State<'_, AppState>,
-    app: AppHandle,
 ) -> CommandResult<Vec<DanserRenderJob>> {
     let span = crate::infrastructure::logging::global()
         .map(|logger| logger.operation("danser", "enqueue_danser_renders"));
@@ -895,7 +913,7 @@ pub fn enqueue_danser_renders(
         drop(jobs);
         drop(queue);
         for job in &created {
-            emit(&app, job);
+            emit(job);
         }
 
         Ok(created)
@@ -906,7 +924,8 @@ pub fn enqueue_danser_renders(
 #[tauri::command]
 /// 供前端调用的 Tauri 命令：启动后台任务或外部服务。
 /// 前端输入在命令层反序列化；失败统一通过 `CommandResult` 返回可展示的原因。
-pub fn start_danser_render_queue(state: State<'_, AppState>, app: AppHandle) -> CommandResult<()> {
+/// 仅在队列非空、Danser 与 FFmpeg 就绪、导出目录有效时启动后台工作线程。
+pub fn start_danser_render_queue(state: State<'_, AppState>) -> CommandResult<()> {
     let has_waiting = !state
         .danser
         .queue
@@ -929,7 +948,6 @@ pub fn start_danser_render_queue(state: State<'_, AppState>, app: AppHandle) -> 
     fs::create_dir_all(&export_directory)?;
     start_worker(
         state.danser.clone(),
-        app,
         executable,
         export_directory,
         state.local_analysis.clone(),
@@ -940,6 +958,7 @@ pub fn start_danser_render_queue(state: State<'_, AppState>, app: AppHandle) -> 
 #[tauri::command]
 /// 供前端调用的 Tauri 命令：读取当前状态或详情。
 /// 前端输入在命令层反序列化；失败统一通过 `CommandResult` 返回可展示的原因。
+/// 返回最近的任务列表（倒序取前 100 条，最新在前）。
 pub fn get_danser_render_queue(state: State<'_, AppState>) -> CommandResult<Vec<DanserRenderJob>> {
     state
         .danser
@@ -952,11 +971,8 @@ pub fn get_danser_render_queue(state: State<'_, AppState>) -> CommandResult<Vec<
 #[tauri::command]
 /// 供前端调用的 Tauri 命令：请求取消正在进行的任务。
 /// 前端输入在命令层反序列化；失败统一通过 `CommandResult` 返回可展示的原因。
-pub fn cancel_danser_render(
-    id: String,
-    state: State<'_, AppState>,
-    app: AppHandle,
-) -> CommandResult<()> {
+/// 排队中的任务直接移出队列；渲染中的登记取消标记，由工作线程轮询后终止子进程。
+pub fn cancel_danser_render(id: String, state: State<'_, AppState>) -> CommandResult<()> {
     let removed_from_queue = if let Ok(mut queue) = state.danser.queue.lock() {
         let found = queue.iter().any(|task| task.id == id);
         queue.retain(|task| task.id != id);
@@ -972,13 +988,14 @@ pub fn cancel_danser_render(
             .map_err(|_| command_error("DANSER_QUEUE_LOCKED", "Danser 队列不可用"))?
             .insert(id.clone());
     }
-    remove_cancelled_job(&state.danser, &app, &id);
+    remove_cancelled_job(&state.danser, &id);
     Ok(())
 }
 
 #[tauri::command]
 /// 供前端调用的 Tauri 命令：在系统中打开资源或输出位置。
 /// 前端输入在命令层反序列化；失败统一通过 `CommandResult` 返回可展示的原因。
+/// 只允许打开位于回放导出目录内的文件，防止任意路径探测。
 pub fn open_danser_output(path: String, state: State<'_, AppState>) -> CommandResult<()> {
     let directory = state
         .store

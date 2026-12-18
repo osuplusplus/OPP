@@ -1,4 +1,6 @@
 //! Public OPP mappool v1 documents. DNS is validated and pinned for each request.
+pub(super) use opp_core::domain::{public_ip, source_url};
+
 use super::models::*;
 use crate::{
     error::{CommandError, CommandResult},
@@ -6,77 +8,13 @@ use crate::{
 };
 use futures_util::StreamExt;
 use serde::Deserialize;
-use std::{
-    collections::HashSet,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    time::Duration,
-};
-use url::Url;
+use std::{collections::HashSet, net::SocketAddr, time::Duration};
 
 fn invalid(message: &str) -> CommandError {
     CommandError::new("INVALID_OPP_POOL", message)
 }
 
-fn public_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, c, _] = ip.octets();
-    !(ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_broadcast()
-        || ip.is_documentation()
-        || a == 0
-        || a >= 224
-        || (a == 100 && (64..=127).contains(&b))
-        || (a == 192 && b == 0 && c == 0)
-        || (a == 198 && (b == 18 || b == 19)))
-}
-
-fn public_v6(ip: Ipv6Addr) -> bool {
-    // Only global unicast; exclude documentation and transition/special-use ranges.
-    let s = ip.segments();
-    (s[0] & 0xe000) == 0x2000
-        && s[0] != 0x2002
-        && !(s[0] == 0x2001 && (s[1] < 0x200 || s[1] == 0xdb8))
-        && !(s[0] == 0x3fff && s[1] < 0x1000)
-}
-
-pub(super) fn public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => public_v4(ip),
-        IpAddr::V6(ip) => public_v6(ip),
-    }
-}
-
-pub(super) fn source_url(raw: &str) -> CommandResult<Url> {
-    let url = Url::parse(raw).map_err(|_| invalid("图池来源必须是公开 HTTPS 地址"))?;
-    if raw.len() > 1800
-        || url.scheme() != "https"
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-        || url.port().is_some_and(|p| p != 443)
-    {
-        return Err(invalid(
-            "图池来源必须是无凭据、无片段的公开 HTTPS 地址（443 端口）",
-        ));
-    }
-    match url.host() {
-        Some(url::Host::Ipv4(ip)) if !public_v4(ip) => return Err(invalid("不能访问非公开地址")),
-        Some(url::Host::Ipv6(ip)) if !public_v6(ip) => return Err(invalid("不能访问非公开地址")),
-        Some(url::Host::Domain(host))
-            if host == "localhost"
-                || host.ends_with(".localhost")
-                || host.ends_with(".local")
-                || !host.contains('.') =>
-        {
-            return Err(invalid("不能访问本地地址"));
-        }
-        _ => {}
-    }
-    Ok(url)
-}
-
+/// OPP 标准 mappool v1 文档结构；`deny_unknown_fields` 使未知字段直接解析失败。
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Document {
@@ -93,6 +31,7 @@ struct Document {
     entries: Vec<Entry>,
 }
 
+/// 文档中的单个图位；除 `beatmap_id`/`selection_type`/`position` 外的字段均可省略。
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
@@ -111,6 +50,8 @@ struct Entry {
     is_original: bool,
 }
 
+/// 解析并严格校验 OPP 标准 v1 文档：仅接受版本 1 与 osu!standard；标题与比赛信息
+/// 有长度上限，条目不超过 500，`selection_type` 不得有首尾空白且 (类型, 序号) 不得重复。
 pub(super) fn decode(bytes: &[u8], reference: &TournamentPoolRef) -> CommandResult<TournamentPool> {
     reference.validate()?;
     let doc: Document = serde_json::from_slice(bytes)
@@ -150,6 +91,7 @@ pub(super) fn decode(bytes: &[u8], reference: &TournamentPoolRef) -> CommandResu
             beatmap_id: entry.beatmap_id,
             selection_type: entry.selection_type,
             position: entry.position,
+            mods: None,
             selected_by: entry.selected_by,
             selected_by_name: entry.selected_by_name,
             comment: entry.comment.unwrap_or_default(),
@@ -171,6 +113,9 @@ pub(super) fn decode(bytes: &[u8], reference: &TournamentPoolRef) -> CommandResu
     })
 }
 
+/// 拉取标准图池文档：先自行解析 DNS 并要求全部结果为公开地址，再用
+/// `resolve_to_addrs` 把连接钉死到这些地址（防 DNS rebinding / 解析结果被调包）；
+/// 全程不走代理、不跟随重定向，流式读取上限 2 MiB。
 pub(super) async fn fetch(reference: &TournamentPoolRef) -> CommandResult<TournamentPool> {
     let span = global().map(|log| log.operation("tournament_pools", "fetch_standard"));
     let result = async {

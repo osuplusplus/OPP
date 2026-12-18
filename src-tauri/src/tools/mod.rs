@@ -1,5 +1,6 @@
 //! 无复杂持久状态的独立工具命令集合。
 
+pub(crate) mod archive_guard;
 mod beatmap_preview;
 mod file_associations;
 mod gamma;

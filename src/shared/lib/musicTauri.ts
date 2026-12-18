@@ -10,7 +10,7 @@ export const emptyMusicState: MusicState = { version: 0, queue_version: 0, curre
 function call<T>(command: string, args?: Record<string, unknown>) {
   if (!isTauri()) return Promise.reject(new Error("请在 OPP 桌面应用中使用本地播放器"));
   const finish = measureCommand(command);
-  return invoke<T>(command, args).then((result) => { finish(result); return result; }, (error) => { finish(); throw error; });
+  return invoke<T>(command, args).then((result) => { finish("success"); return result; }, (error) => { finish("error"); throw error; });
 }
 export const musicDesktop = {
   available: isTauri,
