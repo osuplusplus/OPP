@@ -1,10 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { desktopApi, isTauri } from "../../shared/lib/tauri";
 
 export const authQueryKey = ["auth-status"] as const;
 
-export function useAuthStatus() {
-  return useQuery({
+export function authStatusOptions() {
+  return queryOptions({
     queryKey: authQueryKey,
     queryFn: () => isTauri() ? desktopApi.getAuthStatus() : Promise.resolve({
       credentials_configured: true,
@@ -14,7 +14,13 @@ export function useAuthStatus() {
       user_id: 10001,
       username: "Preview User",
     }),
-    retry: false,
     staleTime: 15_000,
+    refetchOnMount: false,
+    retryOnMount: false,
+    networkMode: "always",
   });
+}
+
+export function useAuthStatus() {
+  return useQuery(authStatusOptions());
 }

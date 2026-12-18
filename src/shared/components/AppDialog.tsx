@@ -57,12 +57,14 @@ export function AppDialog({
       <Dialog.Portal>
         <Dialog.Overlay
           className={cn(appDialogStyles.overlay, overlayClassName)}
+          data-opp-motion="scrim"
           data-testid={overlayTestId}
           {...restOverlayProps}
         />
         <Dialog.Content
           className={cn(appDialogStyles.content, widths[size], contentClassName)}
           data-dialog-layout="standard"
+          data-opp-motion="dialog"
           onCloseAutoFocus={onCloseAutoFocus}
         >
           <header className={appDialogStyles.header}>

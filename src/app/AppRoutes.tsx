@@ -1,8 +1,10 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigate, useSearchParams, type Location } from "react-router-dom";
 import { isOverlayRoute, RouteOverlayContext } from "./routeOverlay";
 import { AppShell } from "./AppShell";
 import { AppLoading } from "./AppLoading";
+import { ToolsLayout } from "../features/tools/ToolsLayout";
+import { loadOnlineRoute } from "./startup";
 
 // Keep feature bundles at the route boundary: the shell becomes interactive
 // without eagerly loading charts, local scans, and tooling screens.
@@ -12,7 +14,8 @@ const ProfileDetailsPage = lazy(() => import("../features/profile/ProfileDetails
 const MedalsPage = lazy(() => import("../features/profile/MedalsPage").then((module) => ({ default: module.MedalsPage })));
 const CareerPage = lazy(() => import("../features/profile/CareerPage").then((module) => ({ default: module.CareerPage })));
 const ScoresPage = lazy(() => import("../features/scores/ScoresPage").then((module) => ({ default: module.ScoresPage })));
-const OnlineBeatmapsPage = lazy(() => import("../features/online-beatmaps/OnlineBeatmapsPage").then((module) => ({ default: module.OnlineBeatmapsPage })));
+const OnlineBeatmapsPage = lazy(() => loadOnlineRoute().then((module) => ({ default: module.OnlineBeatmapsPage })));
+const PlaylistImportPage = lazy(() => import("../features/online-beatmaps/PlaylistImportPage"));
 const SimilarBeatmapsPage = lazy(() => import("../features/similar-beatmaps/SimilarBeatmapsPage").then((module) => ({ default: module.SimilarBeatmapsPage })));
 const SkillAnalysisPage = lazy(() => import("../features/skill-analysis/SkillAnalysisPage").then((module) => ({ default: module.SkillAnalysisPage })));
 const LocalAnalysisPage = lazy(() => import("../features/local-analysis/LocalAnalysisPage").then((module) => ({ default: module.LocalAnalysisPage })));
@@ -20,7 +23,6 @@ const SkinWorkshopPage = lazy(() => import("../features/skin-workshop/SkinWorksh
 const LocalMediaPage = lazy(() => import("../features/local-media/LocalMediaPage").then((module) => ({ default: module.LocalMediaPage })));
 const ReplayRenderPage = lazy(() => import("../features/local-media/ReplayRenderPage").then((module) => ({ default: module.ReplayRenderPage })));
 const SettingsPage = lazy(() => import("../features/settings/SettingsPage").then((module) => ({ default: module.SettingsPage })));
-const ToolsLayout = lazy(() => import("../features/tools/ToolsLayout").then((module) => ({ default: module.ToolsLayout })));
 const ToolCategoryPages = {
   game: lazy(() => import("../features/tools/ToolCategoryPages").then((module) => ({ default: module.GameToolsPage }))),
   beatmaps: lazy(() => import("../features/tools/ToolCategoryPages").then((module) => ({ default: module.BeatmapToolsPage }))),
@@ -52,15 +54,26 @@ function TosuRedirect() {
 export function AppRoutes() {
   const location = useLocation();
   const navigate = useNavigate();
-  const [history, setHistory] = useState<{ current: Location; background: Location | null }>({ current: location, background: null });
-  let background = history.background;
-  if (history.current !== location) {
-    background = isOverlayRoute(location.pathname)
-      ? isOverlayRoute(history.current.pathname) ? history.background : history.current
-      : null;
-    setHistory({ current: location, background });
-  }
   const overlay = isOverlayRoute(location.pathname);
+  const [history, setHistory] = useState<{ current: Location; background: Location | null; exiting: Location | null }>({
+    current: location, background: null, exiting: null,
+  });
+  let { background, exiting } = history;
+  if (history.current !== location) {
+    const wasOverlay = isOverlayRoute(history.current.pathname);
+    background = overlay ? (wasOverlay ? history.background : history.current) : null;
+    exiting = overlay ? null : (wasOverlay ? history.current : history.exiting);
+    setHistory({ current: location, background, exiting });
+  }
+  useEffect(() => {
+    if (!exiting) return;
+    // Fallback for reduced motion, suspended chunks, or an interrupted animation.
+    const timeout = window.setTimeout(() => {
+      setHistory((state) => state.exiting === exiting ? { ...state, exiting: null } : state);
+    }, 200);
+    return () => window.clearTimeout(timeout);
+  }, [exiting]);
+  const overlayLocation = overlay ? location : exiting;
   const fallbackLocation = { ...location, pathname: "/online/beatmaps", search: "", hash: "" };
   return (
     <Suspense fallback={<AppLoading />}>
@@ -82,6 +95,7 @@ export function AppRoutes() {
           <Route path="/online/profile" element={<Navigate replace to="/data/profile" />} />
           <Route path="/online/scores" element={<Navigate replace to="/data/scores" />} />
           <Route path="/online/beatmaps" element={<OnlineBeatmapsPage />} />
+          <Route path="/playlist-import" element={<PlaylistImportPage />} />
           <Route path="/collections" element={<CollectionsPage />} />
           <Route path="/beatmaphub" element={<BeatmapHubPage />} />
           <Route path="/community/tournaments" element={<TournamentsPage />} />
@@ -103,12 +117,16 @@ export function AppRoutes() {
           <Route path="*" element={<Navigate replace to="/online/beatmaps" />} />
         </Route>
       </Routes>
-      {overlay ? <RouteOverlayContext.Provider value={() => { if (background) navigate(-1); else navigate("/online/beatmaps", { replace: true }); }}>
-        <Suspense fallback={<div role="status" className="fixed inset-0 z-[70] grid place-items-center bg-black/50 text-sm text-white">正在加载…</div>}>
-          <Routes location={location}>
+      {overlayLocation ? <RouteOverlayContext.Provider value={{
+        open: overlay,
+        close: () => { if (background) navigate(-1); else navigate("/online/beatmaps", { replace: true }); },
+        finishExit: () => setHistory((state) => state.exiting === overlayLocation ? { ...state, exiting: null } : state),
+      }}>
+        <Suspense fallback={overlay ? <div role="status" className="fixed inset-0 z-[70] grid place-items-center bg-black/50 text-sm text-white">正在加载…</div> : null}>
+          <Routes location={overlayLocation}>
             <Route path="/settings" element={<SettingsPage />} />
+            <Route path="/tools" element={<ToolsIndexRedirect />} />
             <Route path="/tools" element={<ToolsLayout />}>
-              <Route index element={<ToolsIndexRedirect />} />
               <Route path="game" element={<ToolCategoryPages.game />} />
               <Route path="beatmaps" element={<ToolCategoryPages.beatmaps />} />
               <Route path="system" element={<ToolCategoryPages.system />} />

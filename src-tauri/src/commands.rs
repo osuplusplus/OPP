@@ -1,5 +1,7 @@
 //! Tauri 命令清单，仅汇总并注册各模块的命令处理器。
 
+// 将各 feature / infrastructure / tools 的命令以短名重导出，
+// 供下方 `handler!` 宏展开时直接按短名引用。
 pub(crate) use crate::{
     features::{
         account::{
@@ -9,13 +11,16 @@ pub(crate) use crate::{
             save_oauth_credentials, update_settings,
         },
         beatmaphub::{
-            bootstrap_beatmaphub, create_beatmaphub_comment, delete_beatmaphub_comment,
-            delete_beatmaphub_pack, favorite_beatmaphub_pack, get_beatmaphub_auth_status,
-            get_beatmaphub_comments, get_beatmaphub_pack, get_beatmaphub_profile,
-            get_beatmaphub_recommendations, import_beatmaphub_pack, like_beatmaphub_pack,
-            login_beatmaphub, logout_beatmaphub, preview_beatmaphub_pack, publish_beatmaphub_pack,
-            rate_beatmaphub_pack, reconnect_beatmaphub, revoke_beatmaphub_device,
-            search_beatmaphub_packs, update_beatmaphub_comment, update_beatmaphub_pack,
+            bootstrap_beatmaphub, create_beatmaphub_comment, delete_beatmap_backup,
+            delete_beatmaphub_comment, delete_beatmaphub_pack, favorite_beatmaphub_pack,
+            get_beatmap_backup, get_beatmaphub_auth_status, get_beatmaphub_comments,
+            get_beatmaphub_pack, get_beatmaphub_profile, get_beatmaphub_recommendations,
+            get_osu_collector_collection, get_osu_collector_collections, import_beatmaphub_pack,
+            import_osu_collector_collection, like_beatmaphub_pack, login_beatmaphub,
+            logout_beatmaphub, preview_beatmaphub_pack, publish_beatmaphub_pack,
+            rate_beatmaphub_pack, reconnect_beatmaphub, restore_beatmap_backup,
+            revoke_beatmaphub_device, search_beatmaphub_packs, submit_feedback,
+            update_beatmaphub_comment, update_beatmaphub_pack, upload_beatmap_backup,
         },
         career::{
             capture_career_snapshot, clear_career_history, get_career_calendar, get_career_day,
@@ -24,16 +29,15 @@ pub(crate) use crate::{
         collections::{
             add_collection_entries, begin_collection_task, cancel_collection_task,
             create_collection, create_collection_backup, delete_collection,
-            enable_collection_stable_sync, export_collection_share, get_collection_artwork,
-            get_collection_backup_status, get_collection_download_items,
-            get_collection_entry_scores, get_collection_manager_status, get_collection_record,
-            get_collection_sync_status, import_collection_archive, import_collection_share,
-            install_collection_downloads, list_collection_summaries, list_collections,
-            open_collection_downloads, preview_collection_share, query_collection_browser,
+            enable_collection_stable_sync, export_collection_share, export_lazer_bundle,
+            get_collection_artwork, get_collection_backup_status, get_collection_download_items,
+            get_collection_entry_scores, get_collection_record, get_collection_sync_status,
+            import_collection_archive, import_collection_share, install_collection_downloads,
+            list_collection_summaries, list_collections, move_collection_entry,
+            preview_collection_refresh, preview_collection_share, query_collection_browser,
             query_collection_entries, refresh_collection_summaries, refresh_collections,
             remove_collection_entry, rename_collection, restore_collection_backup,
-            save_collection_record, set_collection_manager_path, write_lazer_collections,
-            write_stable_collections,
+            save_collection_record, write_stable_collections,
         },
         community::{
             close_community_lobby, delete_community_lobby, get_community_lobby,
@@ -77,15 +81,23 @@ pub(crate) use crate::{
             music_artwork, music_control, music_frontend_task, music_location, music_mini_layout,
             music_queue_page, music_set_queue, music_state, music_window_mode, music_window_ready,
         },
+        music_playlists::fetch_music_playlist,
         netease_music::open_netease_music_search,
+        netease_playlist::fetch_netease_playlist,
         obs::{get_obs_scenes, get_obs_status, refresh_selected_obs_scene, save_obs_connection},
         online_beatmaps::{
+            beatmap_download_default_directory, beatmap_download_jobs, cancel_beatmap_download_job,
             cancel_online_beatmap_download, collect_online_beatmapsets,
             download_online_beatmapsets, get_online_beatmap, get_online_beatmap_background,
             get_online_beatmap_provider_status, get_online_beatmapset, open_downloaded_path,
-            search_online_beatmapsets,
+            prepare_beatmap_download_retry, search_online_beatmapsets, submit_beatmap_download,
         },
         osekai::{get_osekai_medal_beatmaps, get_osekai_medal_detail, get_osekai_medals},
+        overlay::commands::{
+            overlay_close_panel, overlay_copy_text, overlay_get_chat, overlay_get_mp_status,
+            overlay_get_state, overlay_install_ingame, overlay_set_irc_credentials,
+            overlay_set_mode, overlay_set_visible, overlay_test_hotkey, overlay_uninstall_ingame,
+        },
         replay_render::submit_replay_render,
         similarity::{
             configure_similarity_index, get_similarity_index_status, query_similar_beatmaps,
@@ -106,19 +118,21 @@ pub(crate) use crate::{
             start_tosu, stop_tosu,
         },
         tournament_pools::{
-            acknowledge_tournament_link, get_pending_tournament_link, get_tournament_pool,
-            open_tournament_pool, repair_tournament_pool_metadata, sync_tournament_pool_collection,
+            acknowledge_tournament_link, get_pending_tournament_link, get_romai_pool_summaries,
+            get_tournament_pool, open_tournament_pool, repair_tournament_pool_metadata,
+            sync_tournament_pool_collection,
         },
         trainer::generate_trainer_beatmap,
+        translation::{translate_texts, translation_set_credential, translation_test},
         update::{check_for_updates, download_and_install_update, ignore_update_version},
         view_trainer::commands::{
             view_trainer_generate, view_trainer_get_timeline, view_trainer_import,
         },
     },
-    infrastructure::logging::{
+    shell::logging_commands::{
         get_log_directory, list_log_files, open_log_directory, open_log_file, write_client_log,
     },
-    infrastructure::platform::get_capabilities,
+    shell::platform_commands::get_capabilities,
     tools::{
         calculate_beatmap_pp, cancel_lazer_dedupe, cancel_video_fix, convert_mania_beatmaps,
         dedupe_lazer_files, fix_osu_videos, generate_beatmap_preview, get_default_file_clients,
@@ -129,11 +143,14 @@ pub(crate) use crate::{
     },
 };
 
+/// 退出整个应用：走 Tauri 退出事件，从而触发 `lib.rs` 中的资源清理回调。
 #[tauri::command]
 pub(crate) fn exit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
+/// 生成完整的 `tauri::generate_handler` 命令注册列表，
+/// 供 `lib.rs` 的 `invoke_handler` 使用。
 macro_rules! handler {
     () => {
         tauri::generate_handler![
@@ -167,12 +184,14 @@ macro_rules! handler {
             get_career_status,
             clear_career_history,
             get_tournament_pool,
+            get_romai_pool_summaries,
             open_tournament_pool,
             repair_tournament_pool_metadata,
             sync_tournament_pool_collection,
             get_pending_tournament_link,
             acknowledge_tournament_link,
             get_beatmaphub_auth_status,
+            submit_feedback,
             reconnect_beatmaphub,
             bootstrap_beatmaphub,
             login_beatmaphub,
@@ -194,6 +213,13 @@ macro_rules! handler {
             update_beatmaphub_comment,
             delete_beatmaphub_comment,
             import_beatmaphub_pack,
+            upload_beatmap_backup,
+            get_beatmap_backup,
+            delete_beatmap_backup,
+            restore_beatmap_backup,
+            get_osu_collector_collections,
+            get_osu_collector_collection,
+            import_osu_collector_collection,
             get_capabilities,
             get_log_directory,
             list_log_files,
@@ -203,8 +229,10 @@ macro_rules! handler {
             list_collections,
             list_collection_summaries,
             query_collection_entries,
+            move_collection_entry,
             refresh_collection_summaries,
             get_collection_sync_status,
+            preview_collection_refresh,
             refresh_collections,
             create_collection,
             rename_collection,
@@ -213,11 +241,9 @@ macro_rules! handler {
             remove_collection_entry,
             enable_collection_stable_sync,
             write_stable_collections,
-            get_collection_manager_status,
-            set_collection_manager_path,
+            export_lazer_bundle,
             get_collection_backup_status,
             create_collection_backup,
-            write_lazer_collections,
             restore_collection_backup,
             export_collection_share,
             preview_collection_share,
@@ -227,7 +253,6 @@ macro_rules! handler {
             begin_collection_task,
             cancel_collection_task,
             install_collection_downloads,
-            open_collection_downloads,
             save_oauth_credentials,
             begin_oauth_login,
             cancel_oauth_login,
@@ -238,6 +263,20 @@ macro_rules! handler {
             get_osekai_medals,
             get_osekai_medal_detail,
             get_osekai_medal_beatmaps,
+            overlay_get_state,
+            overlay_set_mode,
+            overlay_close_panel,
+            overlay_set_visible,
+            overlay_test_hotkey,
+            overlay_get_mp_status,
+            overlay_set_irc_credentials,
+            overlay_install_ingame,
+            overlay_uninstall_ingame,
+            overlay_get_chat,
+            overlay_copy_text,
+            translate_texts,
+            translation_set_credential,
+            translation_test,
             search_online_beatmapsets,
             collect_online_beatmapsets,
             get_online_beatmapset,
@@ -286,6 +325,11 @@ macro_rules! handler {
             read_game_screenshot,
             open_media_in_explorer,
             download_online_beatmapsets,
+            beatmap_download_default_directory,
+            beatmap_download_jobs,
+            cancel_beatmap_download_job,
+            prepare_beatmap_download_retry,
+            submit_beatmap_download,
             cancel_online_beatmap_download,
             open_downloaded_path,
             clear_profile_cache,
@@ -339,6 +383,8 @@ macro_rules! handler {
             dedupe_lazer_files,
             cancel_lazer_dedupe,
             open_netease_music_search,
+            fetch_netease_playlist,
+            fetch_music_playlist,
             convert_mania_beatmaps,
             inspect_mania_lanes,
             reduce_mania_lanes,
@@ -379,4 +425,5 @@ macro_rules! handler {
     };
 }
 
+// 宏需在定义之后再导出，供 `lib.rs` 的 `invoke_handler` 引用。
 pub(crate) use handler;

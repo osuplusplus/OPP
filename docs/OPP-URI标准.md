@@ -134,7 +134,7 @@ opp://mappool/rino?season=s1&category=qualification
 
 旧入口继续支持 `season=s1|s2`，阶段为 `qualification`、`ro16`、`quarterfinals`、`semifinals`、`finals`、`grandfinals`。二者必须且只能出现一次，不接受其他参数。
 
-兼容适配器固定读取 `https://rino.ink/api/map-selections`，附加 `approved=true`、`padding=true`。它将历史字段 `selectedMods`、`modPosition`、`selectedByUsername`、`isCustome`、`isOrigin` 转换为 OPP 语义。`isCustome` 的历史拼写只存在于此适配器；标准使用 `is_custom`，评语使用 `comment`。
+星域杯适配器固定读取 `https://rino.ink/api/map-selections` 的 v2 数据，附加 `approved=true`、`padding=true`。它将 `modGroup` 和 `modPosition` 转为图位组别和序号（如 `LZ2`），将 `modRawJson` 数组中的实际 Mods 和设置随图位保存。空数组表示该图位未指定 Mods。`selectedByUsername`、`isCustome` 和 `isOrigin` 仍转换为 OPP 字段，评语使用 `comment`。
 
 旧来源标识 `tournament:rino:<season>:<category>` 保持不变，已有收藏不会因为标准升级重复创建。通用 URL 入口是独立来源，不会根据自报赛事名称合并进旧 ASC 收藏。界面与新建收藏使用 ASC 星域杯名称，用户已经修改的收藏名保留。
 

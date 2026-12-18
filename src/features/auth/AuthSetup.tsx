@@ -1,3 +1,4 @@
+import { useDocumentVisible, useOppReducedMotion } from "../../shared/lib/motionPreference";
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Check, Copy, ExternalLink, ShieldCheck } from "lucide-react";
@@ -99,8 +100,10 @@ export function AuthSetup({ status }: { status: AuthStatus }) {
     }
   };
 
+  const visible = useDocumentVisible();
+  const reduced = useOppReducedMotion();
   return (
-    <main className="opp-auth-screen grid min-h-screen place-items-center overflow-x-hidden px-6 py-12">
+    <main data-motion-paused={!visible || reduced} className="opp-auth-screen grid min-h-screen place-items-center overflow-x-hidden px-6 py-12">
       <div className="opp-auth-orbit opp-auth-orbit--one" />
       <div className="opp-auth-orbit opp-auth-orbit--two" />
       <Card className={`opp-auth-card relative z-10 w-full p-7 sm:p-9 ${editing ? "max-w-xl" : "max-w-md"}`}>
@@ -117,7 +120,7 @@ export function AuthSetup({ status }: { status: AuthStatus }) {
           <p className="mt-2 text-sm leading-6 text-slate-400">{editing ? "第一次配置？跟着下面 3 步操作，大约需要 1 分钟。" : "点击授权后将在浏览器中完成登录，然后自动返回。"}</p>
         </div>
 
-        {editing ? <ol className="mt-7 space-y-6">
+        {editing ? <ol className="opp-motion-stagger mt-7 space-y-6">
           <SetupStep number={1} title="创建 OAuth 应用">
             <p>打开 osu! 账户设置，找到页面底部的“OAuth Applications”，点击“New OAuth Application”。</p>
             <Button className="mt-3" onClick={() => void desktopApi.openExternal(OSU_SETTINGS_URL)} size="sm" variant="secondary">
@@ -160,7 +163,7 @@ export function AuthSetup({ status }: { status: AuthStatus }) {
           <button className="opp-action mt-3 w-full py-2 text-xs text-slate-500 hover:text-slate-200" onClick={() => authorizing ? void desktopApi.cancelOAuthLogin().then(() => setAuthorizing(false)) : setEditing(true)} type="button">{authorizing ? "取消授权" : "修改应用凭据"}</button>
         </div>}
 
-        {error ? <div className="mt-5 rounded-xl border border-rose-400/15 bg-rose-400/[0.08] px-3.5 py-3 text-sm leading-6 text-rose-200" role="alert">{error}</div> : null}
+        {error ? <div key={error} className="opp-motion-arrive mt-5 rounded-xl border border-rose-400/15 bg-rose-400/[0.08] px-3.5 py-3 text-sm leading-6 text-rose-200" role="alert">{error}</div> : null}
       </Card>
     </main>
   );

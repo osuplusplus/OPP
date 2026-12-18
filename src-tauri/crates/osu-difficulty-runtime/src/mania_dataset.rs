@@ -362,6 +362,23 @@ impl ManiaDataset {
         target: &ManiaQueryTarget,
         options: &ManiaQueryOptions,
     ) -> Result<Vec<ManiaQueryResult>, RuntimeError> {
+        self.query_filtered(target, options, false)
+    }
+
+    pub fn query_public(
+        &self,
+        target: &ManiaQueryTarget,
+        options: &ManiaQueryOptions,
+    ) -> Result<Vec<ManiaQueryResult>, RuntimeError> {
+        self.query_filtered(target, options, true)
+    }
+
+    fn query_filtered(
+        &self,
+        target: &ManiaQueryTarget,
+        options: &ManiaQueryOptions,
+        public_only: bool,
+    ) -> Result<Vec<ManiaQueryResult>, RuntimeError> {
         if !(1..=150).contains(&options.result_limit) {
             return Err(RuntimeError::invalid(
                 "Mania query limit must be between 1 and 150",
@@ -391,7 +408,7 @@ impl ManiaDataset {
         }
         let mut ranked = Vec::new();
         if let Some(pattern) = &target.pattern {
-            return self.query_patterns(target, pattern, options);
+            return self.query_patterns(target, pattern, options, public_only);
         }
         let mut seen = HashSet::new();
         for game_mod in options.candidate_mods.iter().copied() {
@@ -409,6 +426,14 @@ impl ManiaDataset {
                     // Omit that variant instead of failing the entire query.
                     continue;
                 };
+                if public_only
+                    && !crate::is_public_beatmap(
+                        variant.metadata.beatmap_id,
+                        &variant.metadata.online_url,
+                    )
+                {
+                    continue;
+                }
                 let candidate = variant.record;
                 if candidate.beatmap_id != entry.beatmap_id
                     || candidate.beatmapset_id != entry.beatmapset_id
@@ -458,6 +483,7 @@ impl ManiaDataset {
         target: &ManiaQueryTarget,
         pattern: &ManiaMmaRecord,
         options: &ManiaQueryOptions,
+        public_only: bool,
     ) -> Result<Vec<ManiaQueryResult>, RuntimeError> {
         let mut ranked = Vec::new();
         for (&(id, game_mod), candidate) in &self.pattern_records {
@@ -470,7 +496,8 @@ impl ManiaDataset {
             let Some(metadata) = self.metadata.get(&id) else {
                 continue;
             };
-            if metadata.checksum == target.metadata.checksum
+            if (public_only && !crate::is_public_beatmap(id, &metadata.online_url))
+                || metadata.checksum == target.metadata.checksum
                 || id == target.record.beatmap_id
                 || (!options.include_same_set
                     && target.metadata.beatmapset_id != 0

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
+import { useOppReducedMotion } from "../../shared/lib/motionPreference";
 import {
   AudioLines,
   ChevronDown,
@@ -19,6 +20,7 @@ import {
 import { ErrorPanel } from "../../shared/components/ErrorPanel";
 import { Badge, Button, Card, EmptyState, Skeleton } from "../../shared/components/ui";
 import { cn } from "../../shared/lib/cn";
+import { formatBytes } from "../../shared/lib/format";
 import type {
   LocalSkinSummary,
   SkinAssetVariant,
@@ -28,18 +30,6 @@ import type {
 } from "../../shared/types/osu";
 import { useLocalSkinDetail } from "../local-analysis/api";
 import { useWorkshopAsset, useWorkshopConfig } from "./api";
-
-function formatBytes(value: number) {
-  if (value < 1024) return `${value} B`;
-  const units = ["KB", "MB", "GB"];
-  let size = value / 1024;
-  let unit = units[0];
-  for (let index = 1; size >= 1024 && index < units.length; index += 1) {
-    size /= 1024;
-    unit = units[index];
-  }
-  return `${size.toFixed(size >= 10 ? 1 : 2)} ${unit}`;
-}
 
 export interface StagedItem {
   id: string;
@@ -141,7 +131,7 @@ export function AnimatedAssetVisual({ assets, frameRate, ...props }: {
   onSelect: (asset: SkinAssetVariant) => void;
   onStage: (asset: SkinAssetVariant) => void;
 }) {
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = useOppReducedMotion();
   const [frameIndex, setFrameIndex] = useState(0);
   useEffect(() => {
     if (reduceMotion || assets.length < 2) return;
@@ -176,7 +166,7 @@ export function StagingTray({ items, collapsed, canApply, onApply, onDropItem, o
   onRemove: (id: string) => void;
   onToggle: () => void;
 }) {
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = useOppReducedMotion();
   if (typeof document === "undefined") return null;
   return createPortal(
     <motion.aside

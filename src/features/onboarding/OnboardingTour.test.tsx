@@ -17,13 +17,13 @@ describe("OnboardingTour", () => {
     const onClose = vi.fn();
     render(<OnboardingTour onClose={onClose} reduceMotion />);
 
-    expect(screen.queryByText("1059437719")).not.toBeInTheDocument();
+    expect(screen.queryByText(/交流群|加入 QQ 群/)).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "欢迎使用 OPP" })).toBeInTheDocument();
     for (let index = 1; index < onboardingSteps.length; index += 1) {
       await user.click(screen.getByRole("button", { name: "下一步" }));
       expect(screen.getByRole("heading", { name: onboardingSteps[index].title })).toBeInTheDocument();
     }
-    expect(screen.getByText("1059437719")).toBeInTheDocument();
+    expect(screen.queryByText(/交流群|加入 QQ 群/)).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "完成" }));
     expect(onClose).toHaveBeenCalledOnce();
   });
@@ -51,6 +51,17 @@ describe("OnboardingTour", () => {
     unmount();
     expect(launcher).toHaveFocus();
     launcher.remove();
+  });
+
+  it("blocks middle-click autoscroll on the tour layer without affecting left clicks", () => {
+    render(<OnboardingTour onClose={vi.fn()} reduceMotion />);
+    const layer = screen.getByTestId("onboarding-tour");
+
+    const middle = fireEvent.mouseDown(layer, { button: 1 });
+    expect(middle).toBe(false);
+
+    const left = fireEvent.mouseDown(layer, { button: 0 });
+    expect(left).toBe(true);
   });
 
   it("temporarily expands a collapsed module for its guide step", async () => {

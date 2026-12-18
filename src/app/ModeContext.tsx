@@ -5,6 +5,7 @@ import {
   createContext,
   useContext,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -27,6 +28,8 @@ interface ModeContextValue {
   client: OsuClient;
   setClient: (client: OsuClient) => void;
   hasRulesetPreference: boolean;
+  rulesetResolved: boolean;
+  resolveStartupRuleset: (profileMode?: Ruleset | null) => void;
 }
 
 const ModeContext = createContext<ModeContextValue | null>(null);
@@ -45,14 +48,28 @@ export function ModeProvider({ children }: { children: ReactNode }) {
   const [hasRulesetPreference, setHasRulesetPreference] = useState(
     initialRuleset !== null,
   );
+  const [rulesetResolved, setRulesetResolved] = useState(initialRuleset !== null);
+  const startedWithRuleset = useRef(initialRuleset !== null);
 
   const setRuleset = useCallback((ruleset: Ruleset) => {
+    startedWithRuleset.current = true;
     startTransition(() => {
       setRulesetValue(ruleset);
       setHasRulesetPreference(true);
+      setRulesetResolved(true);
     });
     window.localStorage.setItem(RULESET_STORAGE_KEY, ruleset);
   }, []);
+
+  const resolveStartupRuleset = useCallback((profileMode?: Ruleset | null) => {
+    if (startedWithRuleset.current) return;
+    startedWithRuleset.current = true;
+    if (profileMode && rulesets.includes(profileMode)) {
+      setRuleset(profileMode);
+    } else {
+      setRulesetResolved(true);
+    }
+  }, [setRuleset]);
 
   const setClient = useCallback((client: OsuClient) => {
     startTransition(() => setClientValue(client));
@@ -66,11 +83,15 @@ export function ModeProvider({ children }: { children: ReactNode }) {
       client: clientValue,
       setClient,
       hasRulesetPreference,
+      rulesetResolved,
+      resolveStartupRuleset,
     }),
     [
       clientValue,
       hasRulesetPreference,
       rulesetValue,
+      rulesetResolved,
+      resolveStartupRuleset,
       setClient,
       setRuleset,
     ],

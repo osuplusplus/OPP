@@ -1,25 +1,35 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { HashRouter } from "react-router-dom";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AppConnectionGate } from "./app/AppConnectionGate";
+import { DownloadCenter } from "./features/beatmap-downloads/DownloadCenter";
+import { QuickFeedback } from "./features/feedback/QuickFeedback";
 import { TitleBar } from "./shared/components/TitleBar";
 import { useSettings } from "./features/settings/api";
 import { Button } from "./shared/components/ui";
 import { AppDialog } from "./shared/components/AppDialog";
 import { NotificationViewport } from "./shared/components/notifications";
 import { desktopApi, isTauri } from "./shared/lib/tauri";
+import { MotionPreferences } from "./shared/components/MotionPreferences";
+import { setAppReducedMotion } from "./shared/lib/motionPreference";
+import { blockContextMenu } from "./shared/lib/entryBootstrap";
+import { markStartup } from "./shared/lib/performance";
 import { musicApi } from "./features/music-player/api";
+import { MusicPlayer } from "./features/music-player/MusicPlayer";
+import { StageMusicSourceContext, type StageMusicSource } from "./features/music-player/stageMusicSource";
 import { LocalDatabaseGate } from "./features/local-database/DatabaseSetup";
 
 function ThemeController() {
   const settings = useSettings();
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = document.documentElement;
     root.dataset.themePrimary = settings.data?.theme_primary ?? "cyan";
     root.dataset.themeSecondary = settings.data?.theme_secondary ?? "cyan";
     root.dataset.themeMode = settings.data?.theme_mode ?? "dark";
+    setAppReducedMotion(settings.data?.reduce_motion === true);
   }, [
+    settings.data?.reduce_motion,
     settings.data?.theme_mode,
     settings.data?.theme_primary,
     settings.data?.theme_secondary,
@@ -28,11 +38,7 @@ function ThemeController() {
 }
 
 function WebContextMenuBlocker() {
-  useEffect(() => {
-    const block = (event: MouseEvent) => event.preventDefault();
-    window.addEventListener("contextmenu", block);
-    return () => window.removeEventListener("contextmenu", block);
-  }, []);
+  useEffect(() => blockContextMenu(window), []);
   return null;
 }
 
@@ -103,20 +109,30 @@ function ShutdownChoice() {
 }
 
 export default function App() {
+  const [stageMusicSource, setStageMusicSource] = useState<StageMusicSource | null>(null);
+  useLayoutEffect(() => markStartup("app_shell_committed"), []);
   useEffect(() => {
     void musicApi.ready().catch((error) => { void desktopApi.writeClientLog("error", "music.window", String(error)); });
   }, []);
   return (
-    <Tooltip.Provider delayDuration={350}>
-      <ThemeController />
-      <WebContextMenuBlocker />
-      <ClientErrorLogging />
-      <ShutdownChoice />
-      <NotificationViewport />
-      <HashRouter>
-        <TitleBar />
-        <LocalDatabaseGate><AppConnectionGate /></LocalDatabaseGate>
-      </HashRouter>
-    </Tooltip.Provider>
+    <MotionPreferences>
+      <Tooltip.Provider delayDuration={350}>
+        <ThemeController />
+        <WebContextMenuBlocker />
+        <ClientErrorLogging />
+        <ShutdownChoice />
+        <NotificationViewport />
+        <HashRouter>
+          <TitleBar actions={<>
+            <MusicPlayer stageSource={stageMusicSource} />
+            <QuickFeedback />
+            <DownloadCenter />
+          </>} />
+          <StageMusicSourceContext.Provider value={setStageMusicSource}>
+            <LocalDatabaseGate><AppConnectionGate /></LocalDatabaseGate>
+          </StageMusicSourceContext.Provider>
+        </HashRouter>
+      </Tooltip.Provider>
+    </MotionPreferences>
   );
 }

@@ -2,6 +2,16 @@
 
 OPP 支持 Linux 桌面环境。在线功能、本地资源、Stable/lazer 游戏会话、收藏夹、o!rdr、Danser 本地渲染、tosu/OBS 和常用工具均可直接使用；默认打开端设置和显示器伽马当前仅支持 Windows。
 
+## 安装
+
+Arch Linux 及衍生版可通过 AUR 安装 `opp-bin`（官方 Release deb 的重打包，运行库依赖随包解析）：
+
+```bash
+yay -S opp-bin    # 或 paru -S opp-bin
+```
+
+ffmpeg、danser、tosu、osu! 客户端等外部程序为可选依赖，按需另行安装。其他发行版从 [Releases](https://github.com/osuplusplus/OPP/releases/latest) 获取 AppImage 或 deb，运行依赖见下节。
+
 ## 运行前准备
 
 Linux 桌面需要：
@@ -9,7 +19,7 @@ Linux 桌面需要：
 - WebKitGTK 4.1，用于显示 Tauri 界面；
 - D-Bus 与 Secret Service 实现，例如 GNOME Keyring 或 KWallet，用于保存 OAuth Token、Client Secret 和 OBS 密码；
 - `osu-wine`（Stable）或 `osu-lazer`（lazer）启动命令；
-- 使用 tosu 时，PATH 中还需要 `tosu` 和 `pkexec`（PolicyKit）；
+- 托管 tosu 需要系统安装的 tosu、PolicyKit 和 Python 3，详见下文；
 - 使用 Danser 本地渲染时，PATH 中需要 `danser` 和 `ffmpeg`；Trainer 变速或截取同样依赖 `ffmpeg`；
 - 本地谱库音乐和谱面试听使用 Rust 音频引擎，通过 ALSA 输出并通过 D-Bus MPRIS 接入系统媒体控制；皮肤音效等网页音频仍需要 WebKitGTK 的 GStreamer 音频插件。
 
@@ -58,18 +68,19 @@ pnpm tauri:build -- --bundles appimage,deb
 
 `pnpm tauri:build` 是 `tauri build` 的包装脚本：Linux 下构建 AppImage 后会自动打 Wayland 兼容补丁（见下文），Release 工作流也通过同一脚本执行。
 
+AppImage 补丁还会移除包内的 `usr/bin/xdg-open`。Tauri opener 通过 PATH 查找系统打开器，而 AppImage 会把自身的 `usr/bin` 放在 PATH 前面；保留这个副本会遮蔽桌面环境提供的打开器，导致 OAuth 授权链接在部分桌面环境中无法打开浏览器（见 issue #47）。
+
+除 PATH 遮蔽外，AppImage 运行时注入的 `LD_LIBRARY_PATH` 等动态链接器变量也会随子进程继承：`xdg-open` → `kde-open` 等系统程序因此混载 AppImage 内置库与系统库，符号不匹配时崩溃（SteamOS 上 OAuth 打不开浏览器，见 issue #51）。OPP 在启动早期检测 `APPDIR` 环境变量，把其中指向 APPDIR 的加载器注入从自身环境中剥离；OPP 自身的内置库之间由 linuxdeploy 写入的 `$ORIGIN` RUNPATH 兜底，子进程则回到纯净的系统库解析环境。非 AppImage 运行（dev、deb）不受影响，用户自行设置的同名变量条目会原样保留。
+
 打包后仍须在目标发行版验证运行依赖和桌面集成。图池 URI 注册依赖 `xdg-mime` 与 `update-desktop-database`；便携程序移动后需从新位置启动一次。
 
 ## tosu 与 OBS
 
-Linux 上的 tosu 需要读取 Wine 进程内存。OPP 会通过 `pkexec` 显示 PolicyKit 授权窗口，并由看门狗进程管理 tosu；停止时优先使用运行时目录中的停止标志，必要时再次请求授权。
+Linux 上的 tosu 读取 Wine 进程内存时需要额外权限。OPP 通过 `/usr/bin/pkexec` 弹出 PolicyKit 图形授权窗口，使用系统 Python 3（`/usr/bin/python3`）和 `/proc/self/fd` 启动并管理子进程。停止托管或退出 OPP 会关闭管道，通知看门狗终止本次启动的实例。
 
-如果 tosu 无法启动，请检查：
+托管启动按顺序查找 `/usr/bin/tosu`、`/usr/local/bin/tosu`、`/opt/tosu/tosu`。首个找到的程序及各级目录必须归 root 所有，禁止符号链接以及组和其他用户写入。请使用可信系统安装，并确保它加载的配置、插件和依赖也由管理员维护。托管进程使用独立的系统环境，不继承用户的 PATH 或个人配置。
 
-```bash
-command -v tosu
-command -v pkexec
-```
+使用个人目录安装、其他路径或缺少上述依赖时，请在外部自行启动 tosu。OPP 仍可连接已有实例，外部实例需在启动处停止。
 
 OBS WebSocket 默认地址仍为 `ws://127.0.0.1:4455`。桌面会话必须提供可解锁的 Secret Service，否则 OPP 无法安全保存密码和 OAuth 凭据。
 

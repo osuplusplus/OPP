@@ -1,20 +1,21 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { queryOptions, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { desktopApi } from "../../shared/lib/tauri";
 import type { OnlineBeatmapSearchQuery, Ruleset } from "../../shared/types/osu";
 import { TREND_WINDOW_DAYS, trendingQuery } from "./stageModel";
 
-export { useOnlineDownload as useBeatmapDownloads } from "./useOnlineDownload";
-export { DownloadResultActions, DownloadTargetActions } from "./DownloadResultActions";
-export type { BeatmapDownloadSelection } from "./downloadSession";
 
-export function useTrendingBeatmapsets(ruleset: Ruleset) {
-  return useQuery({
+export function trendingBeatmapsetsOptions(ruleset: Ruleset) {
+  return queryOptions({
     queryKey: ["online-trending", ruleset, TREND_WINDOW_DAYS],
     queryFn: async () => (await desktopApi.searchOnlineBeatmapsets(trendingQuery(ruleset))).beatmapsets.slice(0, 5),
     staleTime: 15 * 60_000,
     gcTime: 30 * 60_000,
-    retry: false,
+    retryOnMount: false,
   });
+}
+
+export function useTrendingBeatmapsets(ruleset: Ruleset, enabled: boolean) {
+  return useQuery({ ...trendingBeatmapsetsOptions(ruleset), enabled });
 }
 
 export const onlineBeatmapsKey = (query: OnlineBeatmapSearchQuery) =>
@@ -37,7 +38,6 @@ export function useOnlineBeatmapsets(
     refetchOnWindowFocus: false,
     initialPageParam: null as string | null,
     getNextPageParam: (page) => page.cursor_string || undefined,
-    retry: false,
   });
 }
 
@@ -47,15 +47,5 @@ export function useOnlineBeatmapsetDetail(beatmapsetId: number | null) {
     queryFn: () => desktopApi.getOnlineBeatmapset(beatmapsetId!),
     enabled: beatmapsetId !== null,
     staleTime: 5 * 60_000,
-    retry: false,
-  });
-}
-
-export function useOnlineBeatmapProviderStatus() {
-  return useQuery({
-    queryKey: ["online-beatmap-providers"],
-    queryFn: () => desktopApi.getOnlineBeatmapProviderStatus(),
-    staleTime: 60_000,
-    retry: false,
   });
 }

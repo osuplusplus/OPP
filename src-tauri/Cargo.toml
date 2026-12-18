@@ -1,6 +1,6 @@
 [package]
 name = "opp"
-version = "0.5.0"
+version = "0.7.0"
 description = "An all-in-one osu! toolkit"
 authors = ["l1rics"]
 edition = "2024"
@@ -18,10 +18,14 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+# 钉住 opp-core 的提交号；升级时改这里并同步 Cargo.lock。
+opp-core = { git = "https://github.com/L1rics06/opp-core", rev = "ea715780a6dfa0b9725ffb9393286e57a0dcbce7" }
 realm-db-reader = { git = "https://github.com/Ohdmire/realm-db-reader" }
 tauri = { version = "2", features = ["tray-icon", "image-png", "unstable"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
+# 钉在 2.3：2.4+ 要求 tauri ^2.12，会破坏与 npm @tauri-apps/api 2.11 的次版本对齐。
+tauri-plugin-global-shortcut = "~2.3.0"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-deep-link = "2"
 serde = { version = "1", features = ["derive"] }
@@ -52,6 +56,9 @@ rosu-map = "0.2.1"
 rosu-pp = { git = "https://github.com/Apeuriox/rosu-pp.git", branch = "pp-rework-202607" }
 rosu-pp-official = { package = "rosu-pp", version = "4.0.1" }
 sha2 = "0.10"
+# 腾讯云 TC3-HMAC-SHA256 签名（翻译 API）与系统剪贴板写入。
+hmac = "0.12"
+arboard = "3"
 walkdir = "2"
 notify = "8"
 zip = "4"
@@ -66,6 +73,7 @@ osu_replay_render = { git = "https://github.com/Ohdmire/osu-replay-render" }
 kira = "0.10"
 rodio = { version = "0.21", default-features = false, features = ["playback", "symphonia-mp3", "symphonia-ogg", "symphonia-vorbis", "symphonia-wav", "symphonia-pcm", "symphonia-flac"] }
 souvlaki = "0.8.3"
+tempfile = "3"
 wsola = "0.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -73,7 +81,7 @@ x11-dl = "2"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
+windows = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell"] }
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_UI_ColorSystem", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_System_WindowsProgramming" ] }
 
 [dev-dependencies]
-tempfile = "3"

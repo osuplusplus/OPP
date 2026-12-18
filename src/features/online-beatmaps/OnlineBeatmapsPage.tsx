@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Home, Music2 } from "lucide-react";
-import { useReducedMotion } from "motion/react";
+import { osuBeatmapDifficultyUrl, osuBeatmapsetUrl } from "../../shared/lib/osuUrl";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowLeft, Home, Music2, ListChecks, Download, X } from "lucide-react";
+import { useOppReducedMotion } from "../../shared/lib/motionPreference";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useMode } from "../../app/ModeContext";
 import { desktopApi } from "../../shared/lib/tauri";
 import { errorMessage } from "../../shared/lib/format";
+import { markStartup } from "../../shared/lib/performance";
 import type { OnlineBeatmapSearchQuery, OnlineBeatmapset, Ruleset } from "../../shared/types/osu";
 import { useOnlineBeatmapsetDetail, useOnlineBeatmapsets, useTrendingBeatmapsets } from "./api";
 import { BeatmapsetDetailDialog } from "./BeatmapsetDetailDialog";
@@ -14,17 +16,15 @@ import { createDefaultSearchQuery, normalizePreviewUrl } from "./filters";
 import { similarityRouteForBeatmap } from "../similar-beatmaps/navigation";
 import { openCollectionDialog } from "../collections/events";
 import { useSettings } from "../settings/api";
-import { BeatmapPreviewCard } from "../tools/ToolsPage";
+import { BeatmapPreviewCard } from "../tools/cards/BeatmapPreviewCard";
 import { StageBackground } from "../../shared/components/StageBackground";
 import { BeatmapSearchHeading } from "../../shared/components/BeatmapSearchHeading";
 import { OnlineStageToolbar } from "./OnlineStageToolbar";
 import { OnlineStageSong } from "./OnlineStageSong";
 import { OnlineHome } from "./OnlineHome";
-import { DownloadDrawer } from "./DownloadDrawer";
+import { addDownloadSelection, downloadItems, downloadSelectionItems, removeDownloadSelection, requestBeatmapDownload, toggleDownloadSelection, useDownloadSelection } from "../beatmap-downloads/api";
 import { OnlineResults } from "./OnlineResults";
-import { downloadSession } from "./downloadSession";
-import { useOnlineDownload } from "./useOnlineDownload";
-import { onlineResultsTitle, pickRandomBeatmapset, searchSameTitle, uniqueBeatmapsets, filterChips, type OnlineView, type StageOrigin } from "./stageModel";
+import { onlineResultsTitle, pickRandomBeatmapset, searchStageMetadata, uniqueBeatmapsets, filterChips, type OnlineView, type StageOrigin } from "./stageModel";
 import { useOnlineStageArtwork } from "./useOnlineStageArtwork";
 import { useOnlineControls } from "./useOnlineControls";
 import "./onlineStage.css";
@@ -39,6 +39,7 @@ function beatmapsetIdFromLookup(value: Record<string, unknown>) {
 }
 
 function OnlineBeatmapsClient({ ruleset, linkedQuery }: { ruleset: Ruleset; linkedQuery: string }) {
+  const { rulesetResolved, resolveStartupRuleset } = useMode();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -63,7 +64,7 @@ function OnlineBeatmapsClient({ ruleset, linkedQuery }: { ruleset: Ruleset; link
     const result = await desktopApi.getOnlineBeatmap(deepLink.beatmapId!);
     if (!beatmapsetIdFromLookup(result)) throw new Error("未找到该难度所属的谱面集。");
     return result;
-  }, enabled: view === "stage" && origin === "external" && selection === null && deepLink.beatmapId !== null, retry: false, staleTime: 5 * 60_000 });
+  }, enabled: view === "stage" && origin === "external" && selection === null && deepLink.beatmapId !== null, staleTime: 5 * 60_000 });
   const [manualDetailId, setManualDetailId] = useState<number | null>(null);
   const [playingId, setPlayingId] = useState<number | null>(null);
   const [previewSet, setPreviewSet] = useState<OnlineBeatmapset | null>(null);
@@ -74,13 +75,20 @@ function OnlineBeatmapsClient({ ruleset, linkedQuery }: { ruleset: Ruleset; link
   const homeScroll = useRef(0);
   const workspace = useRef<HTMLElement>(null);
   const sourceIsTrend = origin === "home" || (origin === "external" && !hasSearched);
-  const search = useOnlineBeatmapsets(query, hasSearched && view !== "home" && !(view === "stage" && sourceIsTrend));
-  const trend = useTrendingBeatmapsets(ruleset);
+  const search = useOnlineBeatmapsets(query, rulesetResolved && hasSearched && view !== "home" && !(view === "stage" && sourceIsTrend));
+  const trend = useTrendingBeatmapsets(ruleset, rulesetResolved && (view === "home" || (view === "stage" && sourceIsTrend)));
+  useLayoutEffect(() => markStartup("online_search_ready"), []);
+  useEffect(() => {
+    if (view !== "home" || !rulesetResolved) return;
+    if (trend.isSuccess) markStartup("online_trending_settled", trend.data.length ? "results" : "empty");
+    else if (trend.isError) markStartup("online_trending_settled", "error");
+  }, [rulesetResolved, trend.data, trend.isError, trend.isSuccess, view]);
   const trending = trend.data ?? [];
   const settings = useSettings();
-  const systemReduced = useReducedMotion();
+  const systemReduced = useOppReducedMotion();
   const reduced = !!settings.data?.reduce_motion || !!systemReduced;
-  const { state: downloads, start: startDownload } = useOnlineDownload();
+  const downloadSelection = useDownloadSelection();
+  const startDownload = (item: OnlineBeatmapset) => requestBeatmapDownload({ title: item.title, items: downloadItems([item]) });
   const items = useMemo(() => uniqueBeatmapsets(search.data?.pages.flatMap((page) => page.beatmapsets ?? []) ?? []), [search.data]);
   const selectedId = selection?.id ?? beatmapsetIdFromLookup(lookup.data ?? {});
   const detailQuery = useOnlineBeatmapsetDetail(selectedId);
@@ -125,7 +133,7 @@ function OnlineBeatmapsClient({ ruleset, linkedQuery }: { ruleset: Ruleset; link
     clearDeepLink(); setView(origin === "results" || (origin === "external" && hasSearched) ? "results" : "home");
   };
   const add = (candidates: OnlineBeatmapset[]) => {
-    const result = downloadSession.add(candidates);
+    const result = addDownloadSelection(candidates);
     setNotice(`已加入 ${result.added} 首，重复 ${result.duplicates} 首，禁止下载 ${result.blocked} 首。`);
   };
   const collect = async (limit: number) => {
@@ -133,7 +141,7 @@ function OnlineBeatmapsClient({ ruleset, linkedQuery }: { ruleset: Ruleset; link
     collectLock.current = true; setCollecting(true); setNotice(null);
     try {
       const result = await desktopApi.collectOnlineBeatmapsets({ ...query, cursor_string: null }, limit);
-      const added = downloadSession.add(result.items);
+      const added = addDownloadSelection(result.items);
       setNotice(`按发起时的筛选已加入 ${added.added} 首，重复 ${added.duplicates} 首，禁止下载 ${added.blocked} 首。${result.truncated ? `结果较多，仅收集前 ${limit} 首。` : ""}`);
     } catch (error) { setNotice(errorMessage(error)); }
     finally { collectLock.current = false; setCollecting(false); }
@@ -141,7 +149,7 @@ function OnlineBeatmapsClient({ ruleset, linkedQuery }: { ruleset: Ruleset; link
   const { isFetching, hasNextPage, fetchNextPage } = search;
   const loadMore = useCallback(() => { if (!isFetching && hasNextPage) void fetchNextPage(); }, [isFetching, hasNextPage, fetchNextPage]);
   const pool = view === "stage" && sourceIsTrend ? trending : items;
-  const queuedIds = new Set(downloads.queue.map((item) => item.id));
+  const queuedIds = new Set(downloadSelection.map((item) => item.id));
   const chips = filterChips(query);
   const backLabel = view === "results" ? "返回搜索首页" : origin === "results" || (origin === "external" && hasSearched) ? "返回搜索结果" : origin === "external" && location.state?.returnTo ? "返回来源" : "返回热门";
   useOnlineControls({ workspaceRef: workspace, view, onBack: goBack, onHome: goHome,
@@ -149,33 +157,38 @@ function OnlineBeatmapsClient({ ruleset, linkedQuery }: { ruleset: Ruleset; link
     onPreview: () => { if (set) preview(set); },
   });
   return <>
-    <section ref={workspace} className="online-stage online-search-engine" data-view={view} style={artwork.style} aria-label="在线谱面工作区" data-reduce-motion={reduced || undefined}>
+    <section ref={workspace} className="online-stage online-search-engine" data-view={view} style={artwork.style} aria-label="在线谱面工作区" data-reduce-motion={reduced || undefined}
+      onPointerDownCapture={() => resolveStartupRuleset()} onKeyDownCapture={() => resolveStartupRuleset()}>
       <StageBackground source={artwork.source} reduceMotion={reduced} />
       <nav className="online-engine-nav" aria-label="在线谱面导航">
         <span className="online-location">在线谱面{view === "stage" ? " / 舞台" : view === "results" ? " / 搜索" : ""}</span>
-        <DownloadDrawer />
+        {downloadSelection.length > 0 && <div className="online-selected-downloads opp-motion-arrive" aria-label="选中谱面">
+          <span><ListChecks size={15} />已选 {downloadSelection.length.toLocaleString()} 首</span>
+          <button type="button" onClick={() => void downloadSelectionItems(downloadSelection)}><Download size={15} />下载选中</button>
+          <button type="button" aria-label="清空选中谱面" title="清空选中谱面" onClick={() => removeDownloadSelection(downloadSelection)}><X size={15} /></button>
+        </div>}
       </nav>
       <header className="online-stage-toolbar">
         <div className="online-home-intro" aria-hidden={view !== "home"} inert={view !== "home"}><div><BeatmapSearchHeading icon={<Music2 />} title="OPP Beatmaps" description="寻找下一首想玩的谱面" /></div></div>
-        <OnlineStageToolbar compact={view !== "home"} query={query} ruleset={ruleset} items={view === "home" ? trending : pool} text={text} onTextChange={setText} onApply={apply} onClear={() => {
+        <OnlineStageToolbar compact={view !== "home"} query={query} ruleset={ruleset} items={view === "home" ? trending : pool} text={text} onTextChange={(value) => { resolveStartupRuleset(); setText(value); }} onApply={apply} onClear={() => {
           setText(""); const next = { ...query, query: "", sort: query.sort === "relevance_desc" ? "ranked_desc" : query.sort };
           if (view === "home") setQuery(next); else apply(next);
         }} />
         {view !== "home" && chips.length ? <div className="online-filter-chips online-quiet-scroll" aria-label="已应用的筛选条件">{chips.map((chip) => <button key={chip.key} aria-label={`移除条件 ${chip.label}`} onClick={() => apply({ ...query, ...chip.clear })}>{chip.label}<span aria-hidden="true">×</span></button>)}</div> : null}
       </header>
-      {notice || downloads.error ? <p className="online-notice" role="status">{notice || downloads.error}</p> : null}
+      {notice ? <p className="online-notice opp-motion-arrive" key={notice} role="status">{notice}</p> : null}
 
         {view === "home" ? <div key="home" className="online-home-scene">
-          <OnlineHome scrollPositionRef={homeScroll} items={trending} loading={trend.isPending} error={trend.error ? errorMessage(trend.error) : null} busy={downloads.busy} playingId={playingId} queuedIds={queuedIds} onChoose={(item, beatmapId) => choose(item, "home", beatmapId)} onPreview={preview} onDownload={(item) => void startDownload([item])} onRetry={() => void trend.refetch()} />
+          <OnlineHome scrollPositionRef={homeScroll} items={trending} loading={trend.isPending} error={trend.error ? errorMessage(trend.error) : null} playingId={playingId} queuedIds={queuedIds} onChoose={(item, beatmapId) => choose(item, "home", beatmapId)} onPreview={preview} onToggleSelection={toggleDownloadSelection} onDownload={(item) => void startDownload(item)} onRetry={() => void trend.refetch()} />
         </div> : <div key="browser" className="online-browser">
 
             {view === "stage" ? <main className="online-stage-focus">
-              {set ? <OnlineStageSong key={`${set.id}:${selection?.beatmapId ?? (origin === "external" ? deepLink.beatmapId : "")}`} initialBeatmapId={selection?.beatmapId ?? (origin === "external" ? deepLink.beatmapId : null)} set={set} ruleset={query.ruleset} playing={playingId === set.id} busy={downloads.busy} loading={detailQuery.isFetching} onPreview={() => preview(set)} onDownload={() => void startDownload([set])} onDetails={() => setManualDetailId(set.id)} onCollect={() => openCollectionDialog(collectionCandidates(set))} onVisualPreview={() => setPreviewSet(set)} onSimilar={(id, mode) => navigate(similarityRouteForBeatmap(id, mode))} onSearchTitle={() => apply(searchSameTitle(query, set))} onDifficultyWebsite={(id, mode) => { void desktopApi.openExternal(`https://osu.ppy.sh/beatmapsets/${set.id}#${mode}/${id}`).catch((error) => setNotice(errorMessage(error))); }} onWebsite={() => { void desktopApi.openExternal(`https://osu.ppy.sh/beatmapsets/${set.id}`).catch((error) => setNotice(errorMessage(error))); }} /> : <div className="online-stage-loading" role="status">{lookup.error || detailQuery.error ? "谱面加载失败" : "正在读取谱面…"}</div>}
+              {set ? <OnlineStageSong key={`${set.id}:${selection?.beatmapId ?? (origin === "external" ? deepLink.beatmapId : "")}`} initialBeatmapId={selection?.beatmapId ?? (origin === "external" ? deepLink.beatmapId : null)} set={set} ruleset={query.ruleset} playing={playingId === set.id} loading={detailQuery.isFetching} onPreview={() => preview(set)} onDownload={() => void startDownload(set)} queued={queuedIds.has(set.id)} onToggleSelection={() => toggleDownloadSelection(set)} onDetails={() => setManualDetailId(set.id)} onCollect={() => openCollectionDialog(collectionCandidates(set))} onVisualPreview={() => setPreviewSet(set)} onSimilar={(id, mode) => navigate(similarityRouteForBeatmap(id, mode))} onSearch={(field) => apply(searchStageMetadata(query, set, field))} onDifficultyWebsite={(id, mode) => { void desktopApi.openExternal(osuBeatmapDifficultyUrl(set.id, mode, id)).catch((error) => setNotice(errorMessage(error))); }} onWebsite={() => { void desktopApi.openExternal(osuBeatmapsetUrl(set.id)).catch((error) => setNotice(errorMessage(error))); }} /> : <div className="online-stage-loading" role="status">{lookup.error || detailQuery.error ? "谱面加载失败" : "正在读取谱面…"}</div>}
               {lookup.error || detailQuery.error ? <p className="online-notice" role="alert">{errorMessage(lookup.error || detailQuery.error)}<button onClick={() => { if (lookup.error) void lookup.refetch(); else void detailQuery.refetch(); }}>重试详情</button></p> : null}
             </main> : null}
 
           <div className="online-result-pane">
-            <OnlineResults key={view === "stage" && sourceIsTrend ? "trend" : JSON.stringify(query)} title={view === "stage" && sourceIsTrend ? "近期热门" : onlineResultsTitle(query)} playingId={playingId} onPreview={preview} items={pool} selectedId={selectedId ?? undefined} queuedIds={queuedIds} total={view === "stage" && sourceIsTrend ? trending.length : search.data?.pages[0]?.total ?? null} sort={view === "stage" && sourceIsTrend ? "favourites_desc" : query.sort} variant={view === "stage" ? "sidebar" : "grid"} busy={downloads.busy} loading={view === "stage" && sourceIsTrend ? trend.isPending : search.isFetching} error={(view === "stage" && sourceIsTrend ? trend.error : search.error) ? errorMessage(view === "stage" && sourceIsTrend ? trend.error : search.error) : null} hasMore={!(view === "stage" && sourceIsTrend) && !!search.hasNextPage} onSort={(sort) => apply({ ...query, sort })} onRandom={() => { const item = pickRandomBeatmapset(pool, selectedId); if (item) choose(item, view === "stage" ? origin : "results"); }} onChoose={(item, beatmapId) => choose(item, view === "stage" ? origin : "results", beatmapId)} onDownload={(item) => void startDownload([item])} onLoadMore={loadMore} onRetry={() => { if (view === "stage" && sourceIsTrend) void trend.refetch(); else if (search.isFetchNextPageError) void search.fetchNextPage(); else void search.refetch(); }} onAdd={add} onCollect={(limit) => { if (view === "stage" && sourceIsTrend) add(trending.slice(0, limit)); else void collect(limit); }} collecting={collecting} />
+            <OnlineResults key={view === "stage" && sourceIsTrend ? "trend" : JSON.stringify(query)} title={view === "stage" && sourceIsTrend ? "近期热门" : onlineResultsTitle(query)} playingId={playingId} onPreview={preview} items={pool} selectedId={selectedId ?? undefined} queuedIds={queuedIds} total={view === "stage" && sourceIsTrend ? trending.length : search.data?.pages[0]?.total ?? null} sort={view === "stage" && sourceIsTrend ? "favourites_desc" : query.sort} variant={view === "stage" ? "sidebar" : "grid"} loading={view === "stage" && sourceIsTrend ? trend.isPending : search.isFetching} error={(view === "stage" && sourceIsTrend ? trend.error : search.error) ? errorMessage(view === "stage" && sourceIsTrend ? trend.error : search.error) : null} hasMore={!(view === "stage" && sourceIsTrend) && !!search.hasNextPage} onSort={(sort) => apply({ ...query, sort })} onRandom={() => { const item = pickRandomBeatmapset(pool, selectedId); if (item) choose(item, view === "stage" ? origin : "results"); }} onChoose={(item, beatmapId) => choose(item, view === "stage" ? origin : "results", beatmapId)} onDownload={(item) => void startDownload(item)} onLoadMore={loadMore} onRetry={() => { if (view === "stage" && sourceIsTrend) void trend.refetch(); else if (search.isFetchNextPageError) void search.fetchNextPage(); else void search.refetch(); }} onToggleSelection={toggleDownloadSelection} onCollect={(limit) => { if (view === "stage" && sourceIsTrend) add(trending.slice(0, limit)); else void collect(limit); }} collecting={collecting} />
           </div>
         </div>}
       <nav className="online-quick-nav" aria-label="快速导航">
@@ -185,7 +198,7 @@ function OnlineBeatmapsClient({ ruleset, linkedQuery }: { ruleset: Ruleset; link
       </nav>
     </section>
     <BeatmapsetDetailDialog key={manualDetailId ?? "closed"} beatmapsetId={manualDetailId} fallback={set ?? null} initialBeatmapId={selection?.beatmapId ?? null} onAddToCollection={(item) => openCollectionDialog(collectionCandidates(item))} onClose={() => setManualDetailId(null)} onFindSimilar={(id, mode) => navigate(similarityRouteForBeatmap(id, mode))} onPreview={preview} onVisualPreview={setPreviewSet} playing={manualDetailId !== null && playingId === manualDetailId} />
-    {previewSet ? <div className="online-visual-preview fixed inset-0 z-[120] overflow-y-auto bg-black/70 p-5 backdrop-blur-md" onClick={() => setPreviewSet(null)}><div className="mx-auto mt-8 max-w-4xl" onClick={(event) => event.stopPropagation()}><BeatmapPreviewCard embeddedBeatmapset={{ beatmaps: previewSet.beatmaps ?? [] }} /></div></div> : null}
+    {previewSet ? <div className="online-visual-preview opp-motion-arrive fixed inset-0 z-[120] overflow-y-auto bg-black/70 p-5 backdrop-blur-md" onClick={() => setPreviewSet(null)}><div className="mx-auto mt-8 max-w-4xl" onClick={(event) => event.stopPropagation()}><BeatmapPreviewCard embeddedBeatmapset={{ beatmaps: previewSet.beatmaps ?? [] }} /></div></div> : null}
   </>;
 }
 

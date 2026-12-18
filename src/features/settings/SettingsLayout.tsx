@@ -1,3 +1,5 @@
+import { SelectionIndicator } from "../../shared/components/SelectionIndicator";
+import { MotionSurface } from "../../shared/components/MotionSurface";
 import { RouteDialog } from "../../shared/components/RouteDialog";
 import {
   SlidersHorizontal,
@@ -8,6 +10,7 @@ import {
   FolderOpen,
   Database,
   Film,
+  Layers,
   Wrench,
   Info,
 } from "lucide-react";
@@ -22,6 +25,7 @@ const categories = [
   { id: "directories", label: "游戏目录", icon: FolderOpen },
   { id: "local-data", label: "本地数据", icon: Database },
   { id: "replay", label: "回放渲染", icon: Film },
+  { id: "overlay", label: "游戏覆盖", icon: Layers },
   { id: "tools", label: "工具与缓存", icon: Wrench },
   { id: "about", label: "关于", icon: Info },
 ] as const;
@@ -51,16 +55,18 @@ export function SettingsLayout({ children, activeCategory, onCategoryChange }: S
 
               return (
                 <button
+                  aria-current={isActive ? "true" : undefined}
                   key={category.id}
                   onClick={() => onCategoryChange(category.id)}
                   className={cn(
-                    "flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors",
+                    "relative flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors",
                     isActive
                       ? "bg-[var(--theme-primary)]/15 text-[var(--theme-primary)] shadow-sm"
                       : "text-slate-300 hover:bg-white/[0.05] hover:text-white"
                   )}
                   type="button"
                 >
+                  {isActive && <SelectionIndicator edge="left" group="settings-category" />}
                   <Icon className="size-4 shrink-0" />
                   <span className="truncate">{category.label}</span>
                 </button>
@@ -73,9 +79,9 @@ export function SettingsLayout({ children, activeCategory, onCategoryChange }: S
 
       {/* 右侧内容区域 */}
       <main className="flex-1 overflow-y-auto">
-        <div className="p-6">
+        <MotionSurface changeKey={activeCategory} className="p-6" kind="section">
           {children}
-        </div>
+        </MotionSurface>
       </main>
     </RouteDialog>
   );

@@ -1,3 +1,4 @@
+//! tosu 进程生命周期管理与 v2 实时 WebSocket 连接的建立、重连。
 use std::{
     collections::VecDeque,
     io::{BufRead, BufReader},
@@ -8,7 +9,6 @@ use std::{
 
 use chrono::Utc;
 use futures_util::StreamExt;
-use tauri::{AppHandle, Emitter};
 use tokio_tungstenite::connect_async;
 use url::Url;
 
@@ -23,18 +23,28 @@ use super::models::{TosuLiveSnapshot, TosuLogEntry};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
+// Windows 子进程启动标志：不弹出控制台窗口。
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+// 内存环形缓冲保留的日志条数上限，超出即丢弃最旧日志。
 const MAX_LOG_LINES: usize = 500;
 
+/// tosu 集成的共享运行时状态：托管子进程、日志缓冲与实时连接。
 pub struct TosuRuntime {
+    /// OPP 托管启动的 tosu 子进程；外部启动的实例不在此处。
     tosu_process: Mutex<Option<Child>>,
+    /// OPP 托管启动的 tosu-lyrics 代理子进程。
     lyrics_process: Mutex<Option<Child>>,
     logs: Mutex<VecDeque<TosuLogEntry>>,
+    /// 最近一次实时快照，供覆盖层等只读消费方读取。
     live: Mutex<Option<TosuLiveSnapshot>>,
+    /// 实时连接任务存活标志，防止重复拉起重连任务。
     connecting: std::sync::atomic::AtomicBool,
     last_error: Mutex<Option<String>>,
+    /// 实时连接期望的 API 基地址。设置变更后由 `ensure_live_connection` 更新，
+    /// 断线重连时读取最新值，避免旧任务拿着过期地址无限重试。
+    live_base: Mutex<Option<String>>,
 }
 
 impl Default for TosuRuntime {
@@ -46,10 +56,12 @@ impl Default for TosuRuntime {
             live: Mutex::new(None),
             connecting: std::sync::atomic::AtomicBool::new(false),
             last_error: Mutex::new(None),
+            live_base: Mutex::new(None),
         }
     }
 }
 
+/// 规范化 API 基地址：仅接受带主机的 HTTP(S)，剥离路径、查询、片段与末尾斜杠。
 pub fn normalize_base_url(input: &str) -> CommandResult<String> {
     let mut url = Url::parse(input.trim())
         .map_err(|_| CommandError::new("INVALID_TOSU_API_URL", "tosu API 地址无效"))?;
@@ -65,6 +77,8 @@ pub fn normalize_base_url(input: &str) -> CommandResult<String> {
     Ok(url.to_string().trim_end_matches('/').to_owned())
 }
 
+/// 从设置解析 tosu 可执行文件并校验；未配置时报 `TOSU_NOT_CONFIGURED`。
+#[cfg(windows)]
 pub fn executable_path(settings: &AppSettings) -> CommandResult<PathBuf> {
     let raw = settings.tosu_executable_path.as_deref().ok_or_else(|| {
         CommandError::new("TOSU_NOT_CONFIGURED", "请先在工具 > tosu 中选择 tosu.exe")
@@ -72,6 +86,7 @@ pub fn executable_path(settings: &AppSettings) -> CommandResult<PathBuf> {
     validate_executable(Path::new(raw))
 }
 
+/// 从设置解析 tosu-lyrics 代理可执行文件；平台回退策略见下方注释。
 pub fn lyrics_executable_path(settings: &AppSettings) -> CommandResult<PathBuf> {
     // 与 tosu 一致：Linux 优先使用 PATH 中的 tosu-proxy，回退用户配置；Windows
     // 仅使用用户配置。
@@ -91,6 +106,8 @@ pub fn lyrics_executable_path(settings: &AppSettings) -> CommandResult<PathBuf> 
     validate_lyrics_executable(Path::new(raw))
 }
 
+/// 校验路径是官方发行包命名（Windows `tosu.exe` / 其他平台 `tosu`）的文件，
+/// 返回规范化后的绝对路径。
 pub fn validate_executable(path: &Path) -> CommandResult<PathBuf> {
     // 仅接受存在的可执行文件；后续启动使用规范化路径避免配置中的相对路径漂移。
     let path = path.canonicalize().map_err(|_| {
@@ -118,6 +135,7 @@ pub fn validate_executable(path: &Path) -> CommandResult<PathBuf> {
     Ok(path)
 }
 
+/// 校验 tosu-lyrics 代理可执行文件（`tosu-proxy`），返回规范化后的绝对路径。
 pub fn validate_lyrics_executable(path: &Path) -> CommandResult<PathBuf> {
     let path = path.canonicalize().map_err(|_| {
         CommandError::new(
@@ -147,7 +165,8 @@ pub fn validate_lyrics_executable(path: &Path) -> CommandResult<PathBuf> {
     Ok(path)
 }
 
-fn record(runtime: &TosuRuntime, app: &AppHandle, stream: &str, message: impl Into<String>) {
+/// 记录一条日志：按内容与来源粗分级别，写入全局日志、环形缓冲并广播前端事件。
+fn record(runtime: &TosuRuntime, stream: &str, message: impl Into<String>) {
     let message = message.into();
     let lower = message.to_ascii_lowercase();
     let level = if lower.contains("error") || lower.contains("failed") || lower.contains("panic") {
@@ -176,13 +195,15 @@ fn record(runtime: &TosuRuntime, app: &AppHandle, stream: &str, message: impl In
             logs.pop_front();
         }
     }
-    let _ = app.emit("tosu-log", entry);
+    opp_core::emit("tosu-log", &entry);
 }
 
-pub fn log_system(runtime: &TosuRuntime, app: &AppHandle, message: impl Into<String>) {
-    record(runtime, app, "system", message);
+/// 记录 system 来源的日志（OPP 自身产生的事件，而非子进程输出）。
+pub fn log_system(runtime: &TosuRuntime, message: impl Into<String>) {
+    record(runtime, "system", message);
 }
 
+/// 解码一行子进程输出：先按 UTF-8，失败后自动检测编码（如 Windows 的 GBK）。
 fn decode_log_line(bytes: &[u8]) -> String {
     let bytes = bytes
         .strip_suffix(b"\n")
@@ -199,11 +220,11 @@ fn decode_log_line(bytes: &[u8]) -> String {
     text.into_owned()
 }
 
+/// 起后台线程逐行读取子进程输出并记录，避免管道缓冲区写满阻塞子进程。
 fn read_output<R: std::io::Read + Send + 'static>(
     reader: R,
     stream: &'static str,
     runtime: Arc<TosuRuntime>,
-    app: AppHandle,
 ) {
     std::thread::spawn(move || {
         let mut reader = BufReader::new(reader);
@@ -215,13 +236,12 @@ fn read_output<R: std::io::Read + Send + 'static>(
                 Ok(_) => {
                     let line = decode_log_line(&bytes);
                     if !line.trim().is_empty() {
-                        record(&runtime, &app, stream, line);
+                        record(&runtime, stream, line);
                     }
                 }
                 Err(error) => {
                     record(
                         &runtime,
-                        &app,
                         "system",
                         format!("读取 tosu {stream} 日志失败：{error}"),
                     );
@@ -240,6 +260,7 @@ pub fn is_lyrics_owned_running(runtime: &TosuRuntime) -> bool {
     is_process_running(&runtime.lyrics_process)
 }
 
+/// 探测托管的子进程是否存活：能收集到退出状态即视为已结束。
 fn is_process_running(process: &Mutex<Option<Child>>) -> bool {
     process
         .lock()
@@ -254,10 +275,11 @@ fn is_process_running(process: &Mutex<Option<Child>>) -> bool {
         .unwrap_or(false)
 }
 
+/// 检测系统中是否有任意 tosu 实例在运行（含用户自行启动的），探测方式按平台分支。
 pub fn process_running() -> bool {
     #[cfg(windows)]
     {
-        named_process_running("tosu.exe", "tosu")
+        crate::infrastructure::platform::named_process_running("tosu.exe", "tosu")
     }
     #[cfg(not(windows))]
     {
@@ -265,69 +287,64 @@ pub fn process_running() -> bool {
     }
 }
 
+/// 检测 tosu-proxy 歌词代理进程是否在运行（含外部启动的实例）。
 pub fn lyrics_process_running() -> bool {
-    named_process_running("tosu-proxy.exe", "tosu-proxy")
+    crate::infrastructure::platform::named_process_running("tosu-proxy.exe", "tosu-proxy")
 }
 
-fn named_process_running(_windows_name: &str, unix_name: &str) -> bool {
-    #[cfg(windows)]
-    {
-        let _ = unix_name;
-        Command::new("tasklist")
-            .creation_flags(CREATE_NO_WINDOW)
-            .args(["/FI", &format!("IMAGENAME eq {_windows_name}"), "/NH"])
-            .output()
-            .map(|output| {
-                String::from_utf8_lossy(&output.stdout)
-                    .to_ascii_lowercase()
-                    .contains(&_windows_name.to_ascii_lowercase())
-            })
-            .unwrap_or(false)
-    }
-    #[cfg(not(windows))]
-    {
-        crate::infrastructure::platform::unix_process_running(unix_name)
-    }
-}
+// 代码作为固定参数传入，标准输入只传递管道关闭信号，不解释其中的数据。
+#[cfg(any(not(windows), test))]
+const ELEVATED_TOSU_WATCHDOG_SCRIPT: &str = include_str!("watchdog.py");
 
-/// 把路径安全地嵌入 bash 脚本（单引号包裹，内部单引号转义）。
+#[cfg(any(not(windows), test))]
+const SYSTEM_TOSU_PATHS: [&str; 3] = ["/usr/bin/tosu", "/usr/local/bin/tosu", "/opt/tosu/tosu"];
+
 #[cfg(not(windows))]
-fn shell_word(path: &Path) -> String {
-    format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
+pub(super) fn managed_tosu_path() -> CommandResult<&'static Path> {
+    let executable = SYSTEM_TOSU_PATHS
+        .into_iter()
+        .map(Path::new)
+        .find(|path| path.exists())
+        .ok_or_else(|| CommandError::new(
+            "TOSU_NOT_IN_PATH",
+            "托管启动仅支持系统安装的 /usr/bin/tosu、/usr/local/bin/tosu 或 /opt/tosu/tosu。其他版本请自行启动后连接。",
+        ))?;
+    crate::infrastructure::platform::validate_trusted_program(executable)?;
+    Ok(executable)
 }
 
-/// 以提权方式运行 tosu（Linux 下读取 wine 进程内存需要 root）。
-///
-/// 经 `pkexec`（PolicyKit）图形弹窗输密码，后台以 root 看门狗脚本运行：脚本
-/// 轮询停止标志文件（OPP 创建即停止，无需二次认证）和 OPP 的 PID（OPP 退出
-/// 或崩溃则自动终止 tosu）。
 #[cfg(not(windows))]
-fn spawn_elevated_tosu(
-    runtime: &TosuRuntime,
-    app: &AppHandle,
-    executable: &Path,
-) -> CommandResult<()> {
-    if crate::infrastructure::platform::find_in_path("pkexec").is_none() {
+fn spawn_elevated_tosu(runtime: &Arc<TosuRuntime>) -> CommandResult<()> {
+    use crate::infrastructure::platform::{tosu_watchdog_python, validate_trusted_program};
+
+    let mut guard = runtime
+        .tosu_process
+        .lock()
+        .map_err(|_| CommandError::new("TOSU_PROCESS_LOCKED", "tosu 进程状态不可用"))?;
+    if let Some(child) = guard.as_mut()
+        && child.try_wait()?.is_none()
+    {
+        return Ok(());
+    }
+    let executable = managed_tosu_path()?;
+    let pkexec = Path::new("/usr/bin/pkexec");
+    if !pkexec.exists() {
         return Err(CommandError::new(
             "PKEXEC_NOT_FOUND",
-            "未找到 pkexec（PolicyKit），无法提权启动 tosu",
+            "请安装 PolicyKit（/usr/bin/pkexec）。",
         ));
     }
-    let flag = crate::infrastructure::platform::tosu_stop_flag();
-    let _ = std::fs::remove_file(&flag);
-    // 看门狗：tosu 死了就退出；停止标志出现或 OPP 不在了就杀 tosu
-    // （先 TERM，1 秒后仍存活则 KILL）。
-    let script = format!(
-        "F={flag}; rm -f \"$F\"; '{exe}' & P=$!; while kill -0 \"$P\" 2>/dev/null; do \
-         if [ -e \"$F\" ] || ! kill -0 {opp} 2>/dev/null; then \
-         kill \"$P\" 2>/dev/null; sleep 1; kill -9 \"$P\" 2>/dev/null; break; fi; sleep 1; done; \
-         rm -f \"$F\"; wait \"$P\" 2>/dev/null",
-        flag = shell_word(&flag),
-        exe = executable.display(),
-        opp = std::process::id(),
-    );
-    let mut child = Command::new("pkexec")
-        .args(["bash", "-c", &script])
+    validate_trusted_program(pkexec)?;
+    let python = tosu_watchdog_python()?;
+    let child = Command::new(pkexec)
+        .arg("--disable-internal-agent")
+        .arg(python)
+        .args(["-I", "-S", "-c", ELEVATED_TOSU_WATCHDOG_SCRIPT])
+        .arg(executable)
+        .current_dir("/")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .map_err(|error| {
             CommandError::new(
@@ -335,26 +352,53 @@ fn spawn_elevated_tosu(
                 format!("无法通过 pkexec 启动 tosu：{error}"),
             )
         })?;
+    let id = child.id();
+    *guard = Some(child);
+    drop(guard);
+    let watch_runtime = runtime.clone();
     std::thread::spawn(move || {
-        let _ = child.wait();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let Ok(mut guard) = watch_runtime.tosu_process.lock() else {
+                return;
+            };
+            let Some(child) = guard.as_mut().filter(|child| child.id() == id) else {
+                return;
+            };
+            match child.try_wait() {
+                Ok(None) => continue,
+                Ok(Some(status)) if status.success() => {
+                    guard.take();
+                }
+                _ => {
+                    guard.take();
+                    drop(guard);
+                    record(
+                        &watch_runtime,
+                        "system",
+                        "托管 tosu 已退出。请检查 PolicyKit 授权、系统 Python 3、程序权限及 /proc/self/fd，也可自行启动后连接。",
+                    );
+                }
+            }
+            return;
+        }
     });
     record(
         runtime,
-        app,
         "system",
-        "已通过 pkexec 提权启动 tosu，请在系统弹窗中输入密码。tosu 由看门狗托管：OPP 退出时自动停止，也可在页面直接终止。",
+        "已请求 PolicyKit 授权。停止托管或退出 OPP 时将自动终止本次启动的 tosu。",
     );
     Ok(())
 }
 
-fn start_lyrics_if_configured(runtime: Arc<TosuRuntime>, settings: &AppSettings, app: AppHandle) {
+/// 按设置随 tosu 启动歌词代理：已有外部代理则仅提示，未配置则静默跳过。
+fn start_lyrics_if_configured(runtime: Arc<TosuRuntime>, settings: &AppSettings) {
     if !settings.launch_tosu_lyrics_with_tosu || is_lyrics_owned_running(&runtime) {
         return;
     }
     if lyrics_process_running() {
         record(
             &runtime,
-            &app,
             "lyrics:system",
             "检测到外部启动的 tosu-lyrics 代理。",
         );
@@ -365,7 +409,6 @@ fn start_lyrics_if_configured(runtime: Arc<TosuRuntime>, settings: &AppSettings,
         Err(_) => {
             record(
                 &runtime,
-                &app,
                 "lyrics:system",
                 "tosu-lyrics 未配置，已跳过歌词代理启动。",
             );
@@ -383,69 +426,62 @@ fn start_lyrics_if_configured(runtime: Arc<TosuRuntime>, settings: &AppSettings,
     match command.spawn() {
         Ok(mut child) => {
             if let Some(stdout) = child.stdout.take() {
-                read_output(stdout, "lyrics:stdout", runtime.clone(), app.clone());
+                read_output(stdout, "lyrics:stdout", runtime.clone());
             }
             if let Some(stderr) = child.stderr.take() {
-                read_output(stderr, "lyrics:stderr", runtime.clone(), app.clone());
+                read_output(stderr, "lyrics:stderr", runtime.clone());
             }
             if let Ok(mut process) = runtime.lyrics_process.lock() {
                 *process = Some(child);
             }
             record(
                 &runtime,
-                &app,
                 "lyrics:system",
                 "tosu-lyrics 代理已由 OPP 在后台启动。访问 http://127.0.0.1:41280/lyrics/",
             );
         }
         Err(error) => record(
             &runtime,
-            &app,
             "lyrics:system",
             format!("无法启动 tosu-lyrics 代理：{error}"),
         ),
     }
 }
 
-pub fn start(
-    runtime: Arc<TosuRuntime>,
-    settings: &AppSettings,
-    app: AppHandle,
-) -> CommandResult<()> {
+/// 启动 tosu：已有任意实例在运行则直接连接其 API；否则按平台拉起托管进程
+/// （Linux 经 pkexec 提权），最后确保实时 WebSocket 连接建立。
+pub fn start(runtime: Arc<TosuRuntime>, settings: &AppSettings) -> CommandResult<()> {
     if is_owned_running(&runtime) {
         return Ok(());
     }
     if process_running() {
         record(
             &runtime,
-            &app,
             "system",
             "检测到外部启动的 tosu，OPP 将直接连接其 API。",
         );
-        start_lyrics_if_configured(runtime.clone(), settings, app.clone());
-        ensure_live_connection(runtime, settings.tosu_api_base_url.clone(), app);
+        start_lyrics_if_configured(runtime.clone(), settings);
+        ensure_live_connection(runtime, settings.tosu_api_base_url.clone());
         return Ok(());
     }
-    // Linux 下 tosu 需要读取 wine 进程内存（root），经 pkexec 图形授权提权启动：
-    // 优先使用 PATH 中的 tosu，其次使用用户配置的路径
+    // Linux 提权只允许固定系统安装，不读取用户 PATH 或写入提权程序配置。
     #[cfg(not(windows))]
     {
-        let candidate = crate::infrastructure::platform::find_in_path("tosu")
-            .or_else(|| executable_path(settings).ok());
-        let Some(executable) = candidate else {
-            return Err(CommandError::new(
-                "TOSU_NOT_IN_PATH",
-                "未在 PATH 中找到 tosu，且未配置有效的 tosu 路径",
-            ));
-        };
-        spawn_elevated_tosu(&runtime, &app, &executable)?;
-        start_lyrics_if_configured(runtime.clone(), settings, app.clone());
-        ensure_live_connection(runtime, settings.tosu_api_base_url.clone(), app);
-        Ok(())
+        spawn_elevated_tosu(&runtime)?;
+        start_lyrics_if_configured(runtime.clone(), settings);
+        ensure_live_connection(runtime, settings.tosu_api_base_url.clone());
+        return Ok(());
     }
     #[cfg(windows)]
     {
         let executable = executable_path(settings)?;
+        // OPP 托管启动的 tosu 不自动打开浏览器 dashboard（覆盖层等后台场景
+        // 不应弹出窗口）；只增改目标键，保留用户其余 tosu.env 配置。
+        crate::features::overlay::ingame::patch_tosu_env(
+            executable.parent().unwrap_or(Path::new(".")),
+            "OPEN_DASHBOARD_ON_STARTUP",
+            "false",
+        )?;
         let mut command = Command::new(&executable);
         command
             .current_dir(executable.parent().unwrap_or(Path::new(".")))
@@ -456,25 +492,25 @@ pub fn start(
             CommandError::new("TOSU_START_FAILED", format!("无法启动 tosu：{error}"))
         })?;
         if let Some(stdout) = child.stdout.take() {
-            read_output(stdout, "stdout", runtime.clone(), app.clone());
+            read_output(stdout, "stdout", runtime.clone());
         }
         if let Some(stderr) = child.stderr.take() {
-            read_output(stderr, "stderr", runtime.clone(), app.clone());
+            read_output(stderr, "stderr", runtime.clone());
         }
         *runtime
             .tosu_process
             .lock()
             .map_err(|_| CommandError::new("TOSU_PROCESS_LOCKED", "tosu 进程状态不可用"))? =
             Some(child);
-        record(&runtime, &app, "system", "tosu 已由 OPP 在后台启动。");
-        start_lyrics_if_configured(runtime.clone(), settings, app.clone());
-        ensure_live_connection(runtime, settings.tosu_api_base_url.clone(), app);
+        record(&runtime, "system", "tosu 已由 OPP 在后台启动。");
+        start_lyrics_if_configured(runtime.clone(), settings);
+        ensure_live_connection(runtime, settings.tosu_api_base_url.clone());
         Ok(())
     }
 }
 
 /// 停止由 OPP 启动的 tosu-lyrics 代理（普通子进程，直接 kill）
-fn stop_owned_lyrics(runtime: &TosuRuntime, app: &AppHandle) {
+fn stop_owned_lyrics(runtime: &TosuRuntime) {
     if let Ok(mut lyrics) = runtime.lyrics_process.lock()
         && let Some(mut child) = lyrics.take()
     {
@@ -482,16 +518,20 @@ fn stop_owned_lyrics(runtime: &TosuRuntime, app: &AppHandle) {
         let _ = child.wait();
         record(
             runtime,
-            app,
             "lyrics:system",
             "已停止由 OPP 启动的 tosu-lyrics 代理。",
         );
     }
 }
 
-/// OPP 退出时清理：终止由 OPP 启动的 tosu-lyrics 子进程
+/// OPP 退出时关闭 Linux 看门狗管道并终止托管的歌词代理。
 pub fn cleanup_on_exit(runtime: &TosuRuntime) {
-    // 仅终止本进程启动的 lyrics 代理，避免退出 OPP 时误杀外部 tosu。
+    #[cfg(not(windows))]
+    if let Ok(mut guard) = runtime.tosu_process.lock()
+        && let Some(child) = guard.as_mut()
+    {
+        drop(child.stdin.take());
+    }
     if let Ok(mut lyrics) = runtime.lyrics_process.lock()
         && let Some(mut child) = lyrics.take()
     {
@@ -500,99 +540,38 @@ pub fn cleanup_on_exit(runtime: &TosuRuntime) {
     }
 }
 
-pub fn stop(runtime: &TosuRuntime, app: &AppHandle) -> CommandResult<()> {
+/// 只停止 OPP 自己启动的实例。Linux 关闭看门狗管道，不按名称或 PID 提权杀进程。
+pub fn stop(runtime: &TosuRuntime) -> CommandResult<()> {
     let mut guard = runtime
         .tosu_process
         .lock()
         .map_err(|_| CommandError::new("TOSU_PROCESS_LOCKED", "tosu 进程状态不可用"))?;
-    let Some(mut child) = guard.take() else {
-        drop(guard);
-        // Linux 上经 pkexec 提权启动的 tosu 不归 OPP 管理，需再次提权终止；
-        // 歌词代理是 OPP 的普通子进程，先直接停掉
-        #[cfg(not(windows))]
-        {
-            stop_owned_lyrics(runtime, app);
-            return stop_external_tosu(runtime, app);
-        }
-        #[cfg(windows)]
-        {
-            let _ = app;
-            return Err(CommandError::new(
-                "TOSU_NOT_OWNED",
-                "OPP 只能停止由自身启动的 tosu",
-            ));
-        }
-    };
+    let child = guard.take();
     drop(guard);
-    let _ = child.kill();
-    let _ = child.wait();
-    stop_owned_lyrics(runtime, app);
-    record(runtime, app, "system", "已停止由 OPP 启动的 tosu。");
-    Ok(())
-}
-
-/// 终止外部（提权）运行的 tosu。优先写停止标志——pkexec 看门狗脚本 1 秒内
-/// 轮询到即杀 tosu，无需再次认证；超时（非看门狗托管或脚本失效）才回退
-/// `pkexec kill` 图形授权。
-#[cfg(not(windows))]
-fn stop_external_tosu(runtime: &TosuRuntime, app: &AppHandle) -> CommandResult<()> {
-    let pids = crate::infrastructure::platform::tosu_process_ids();
-    if pids.is_empty() {
+    #[cfg(not(windows))]
+    stop_owned_lyrics(runtime);
+    let Some(mut child) = child else {
         return Err(CommandError::new(
-            "TOSU_NOT_RUNNING",
-            "未检测到正在运行的 tosu",
+            "TOSU_NOT_OWNED",
+            "OPP 只能停止由自身启动的 tosu，外部实例请在启动处停止。",
         ));
+    };
+    #[cfg(not(windows))]
+    {
+        drop(child.stdin.take());
+        // 授权窗口仍可能在等待用户操作，不能在此同步 wait。
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        record(runtime, "system", "已请求停止托管的 tosu。");
     }
-    let flag = crate::infrastructure::platform::tosu_stop_flag();
-    if std::fs::write(&flag, b"").is_ok() {
-        for _ in 0..40 {
-            if crate::infrastructure::platform::tosu_process_ids().is_empty() {
-                record(
-                    runtime,
-                    app,
-                    "system",
-                    "已通过停止标志终止 tosu（无需再次认证）。",
-                );
-                return Ok(());
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        let _ = std::fs::remove_file(&flag);
+    #[cfg(windows)]
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        stop_owned_lyrics(runtime);
+        record(runtime, "system", "已停止由 OPP 启动的 tosu。");
     }
-    let pid_args = pids.iter().map(u32::to_string).collect::<Vec<_>>();
-    if crate::infrastructure::platform::find_in_path("pkexec").is_none() {
-        return Err(CommandError::new(
-            "PKEXEC_NOT_FOUND",
-            "未找到 pkexec（PolicyKit），无法提权终止 tosu",
-        ));
-    }
-    // pkexec 用绝对路径更稳；pkexec 会弹图形授权框，等待期间不阻塞 UI
-    // （stop_tosu 命令在 blocking 线程中调用此处）。
-    let kill = crate::infrastructure::platform::find_in_path("kill")
-        .map(|path| path.display().to_string())
-        .unwrap_or_else(|| "kill".into());
-    let output = Command::new("pkexec")
-        .arg(&kill)
-        .args(&pid_args)
-        .output()
-        .map_err(|error| {
-            CommandError::new("TOSU_STOP_FAILED", format!("无法执行 pkexec kill：{error}"))
-        })?;
-    if !output.status.success() {
-        return Err(CommandError::new(
-            "TOSU_STOP_FAILED",
-            format!(
-                "终止 tosu 失败：{}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ),
-        ));
-    }
-    record(
-        runtime,
-        app,
-        "system",
-        format!("已终止外部运行的 tosu（PID：{}）。", pid_args.join("、")),
-    );
     Ok(())
 }
 
@@ -612,90 +591,144 @@ pub fn last_error(runtime: &TosuRuntime) -> Option<String> {
         .and_then(|error| error.clone())
 }
 
-pub fn ensure_live_connection(runtime: Arc<TosuRuntime>, base: String, app: AppHandle) {
+/// 最近一次实时快照（覆盖层 HTTP 状态服务等只读消费方使用）。
+pub fn live_snapshot(runtime: &TosuRuntime) -> Option<TosuLiveSnapshot> {
+    runtime.live.lock().ok().and_then(|live| live.clone())
+}
+
+/// 把 HTTP(S) 基地址换算成 tosu v2 WebSocket 端点。
+fn websocket_endpoint(base: &str) -> CommandResult<String> {
+    let mut url = Url::parse(base)
+        .map_err(|_| CommandError::new("INVALID_TOSU_API_URL", "tosu API 地址无效"))?;
+    url.set_scheme(if url.scheme() == "https" { "wss" } else { "ws" })
+        .map_err(|_| CommandError::new("INVALID_TOSU_API_URL", "tosu API 地址无效"))?;
+    url.set_path("/websocket/v2");
+    Ok(url.to_string())
+}
+
+/// 确保实时连接任务在运行（全局单实例）；内部循环负责断线重连，地址在每次
+/// 重连前从 `live_base` 读取最新值，设置变更后无需重建任务。
+pub fn ensure_live_connection(runtime: Arc<TosuRuntime>, base: String) {
     use std::sync::atomic::Ordering;
+    if let Ok(mut live_base) = runtime.live_base.lock() {
+        *live_base = Some(base);
+    }
     if runtime.connecting.swap(true, Ordering::SeqCst) {
         return;
     }
-    tauri::async_runtime::spawn(async move {
-        let endpoint = match normalize_base_url(&base).and_then(|base| {
-            let mut url = Url::parse(&base)
-                .map_err(|_| CommandError::new("INVALID_TOSU_API_URL", "tosu API 地址无效"))?;
-            url.set_scheme(if url.scheme() == "https" { "wss" } else { "ws" })
-                .map_err(|_| CommandError::new("INVALID_TOSU_API_URL", "tosu API 地址无效"))?;
-            url.set_path("/websocket/v2");
-            Ok::<_, CommandError>(url.to_string())
-        }) {
-            Ok(endpoint) => endpoint,
-            Err(error) => {
-                *runtime
-                    .last_error
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.message);
-                runtime.connecting.store(false, Ordering::SeqCst);
-                return;
-            }
-        };
-        match connect_async(&endpoint).await {
-            Ok((mut stream, _)) => {
-                *runtime
-                    .last_error
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-                record(&runtime, &app, "system", "已连接到 tosu v2 实时 API。");
-                while let Some(message) = stream.next().await {
-                    match message {
-                        Ok(message) if message.is_text() => {
-                            match serde_json::from_str::<serde_json::Value>(
-                                message.to_text().unwrap_or_default(),
-                            ) {
-                                Ok(value) => {
-                                    let snapshot = TosuLiveSnapshot::from_v2(&value);
-                                    if let Ok(mut current) = runtime.live.lock() {
-                                        *current = Some(snapshot.clone());
-                                    }
-                                    let _ = app.emit("tosu-live-data", snapshot);
-                                }
-                                Err(error) => record(
-                                    &runtime,
-                                    &app,
-                                    "system",
-                                    format!("无法解析 tosu 实时数据：{error}"),
-                                ),
-                            }
-                        }
-                        Ok(_) => {}
-                        Err(error) => {
-                            *runtime
-                                .last_error
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                                Some(error.to_string());
-                            record(
-                                &runtime,
-                                &app,
-                                "system",
-                                format!("tosu 实时连接已断开：{error}"),
-                            );
-                            break;
-                        }
-                    }
-                }
-            }
-            Err(error) => {
-                *runtime
-                    .last_error
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.to_string());
-                record(
-                    &runtime,
-                    &app,
-                    "system",
-                    format!("无法连接 tosu API：{error}"),
-                );
+    opp_core::runtime::spawn(async move {
+        // 连接任务存续期间保持 connecting=true（防外部探测重复拉起任务）；
+        // 用 Drop guard 复位，任务 panic 时也能恢复可重连状态。
+        struct ConnectingGuard(Arc<TosuRuntime>);
+        impl Drop for ConnectingGuard {
+            fn drop(&mut self) {
+                self.0.connecting.store(false, Ordering::SeqCst);
             }
         }
-        runtime.connecting.store(false, Ordering::SeqCst);
+        let _guard = ConnectingGuard(runtime.clone());
+        // 断线自动重连：覆盖层等常驻消费者依赖持续数据流，tosu 重启后
+        // 无需人工干预。指数退避封顶 30s，成功后复位。
+        let mut backoff = std::time::Duration::from_secs(2);
+        let mut fail_streak = 0u32;
+        loop {
+            let base = runtime
+                .live_base
+                .lock()
+                .ok()
+                .and_then(|base| base.clone())
+                .unwrap_or_default();
+            let endpoint = match websocket_endpoint(&base) {
+                Ok(endpoint) => endpoint,
+                Err(error) => {
+                    *runtime
+                        .last_error
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.message);
+                    if fail_streak == 0 {
+                        record(&runtime, "system", "tosu API 地址无效，等待重试。");
+                    }
+                    fail_streak += 1;
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(std::time::Duration::from_secs(30));
+                    continue;
+                }
+            };
+            match connect_async(&endpoint).await {
+                Ok((mut stream, _)) => {
+                    *runtime
+                        .last_error
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+                    if fail_streak == 0 {
+                        record(&runtime, "system", "已连接到 tosu v2 实时 API。");
+                    } else {
+                        record(&runtime, "system", "已重新连接到 tosu v2 实时 API。");
+                    }
+                    fail_streak = 0;
+                    backoff = std::time::Duration::from_secs(2);
+                    while let Some(message) = stream.next().await {
+                        match message {
+                            Ok(message) if message.is_text() => {
+                                match serde_json::from_str::<serde_json::Value>(
+                                    message.to_text().unwrap_or_default(),
+                                ) {
+                                    Ok(value) => {
+                                        let snapshot = TosuLiveSnapshot::from_v2(&value);
+                                        if let Ok(mut current) = runtime.live.lock() {
+                                            *current = Some(snapshot.clone());
+                                        }
+                                        opp_core::emit("tosu-live-data", &snapshot);
+                                    }
+                                    Err(error) => record(
+                                        &runtime,
+                                        "system",
+                                        format!("无法解析 tosu 实时数据：{error}"),
+                                    ),
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(error) => {
+                                *runtime
+                                    .last_error
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                                    Some(error.to_string());
+                                if fail_streak == 0 {
+                                    record(
+                                        &runtime,
+                                        "system",
+                                        format!("tosu 实时连接已断开：{error}，将自动重连。"),
+                                    );
+                                }
+                                fail_streak += 1;
+                                break;
+                            }
+                        }
+                    }
+                    if fail_streak == 0 {
+                        // 读取循环自然结束 = 连接被对端关闭（如 tosu 退出）。
+                        record(&runtime, "system", "tosu 实时连接已关闭，将自动重连。");
+                        fail_streak += 1;
+                    }
+                }
+                Err(error) => {
+                    *runtime
+                        .last_error
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.to_string());
+                    if fail_streak == 0 {
+                        record(
+                            &runtime,
+                            "system",
+                            format!("无法连接 tosu API：{error}，将自动重连。"),
+                        );
+                    }
+                    fail_streak += 1;
+                }
+            }
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(std::time::Duration::from_secs(30));
+        }
     });
 }
 
@@ -715,8 +748,46 @@ mod tests {
     }
 
     #[test]
+    fn builds_websocket_endpoint_from_base() {
+        assert_eq!(
+            websocket_endpoint("http://127.0.0.1:24050").unwrap(),
+            "ws://127.0.0.1:24050/websocket/v2"
+        );
+        assert_eq!(
+            websocket_endpoint("https://tosu.example.com").unwrap(),
+            "wss://tosu.example.com/websocket/v2"
+        );
+        assert!(websocket_endpoint("not a url").is_err());
+    }
+
+    #[test]
     fn decodes_non_utf8_windows_log_output() {
         let (bytes, _, _) = encoding_rs::GBK.encode("歌词代理已启动");
         assert_eq!(decode_log_line(&bytes), "歌词代理已启动");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn watchdog_rejects_untrusted_locations_and_stops_only_its_child() {
+        let result = Command::new("/usr/bin/python3")
+            .args([
+                "-I",
+                "-S",
+                "-c",
+                include_str!("watchdog_test.py"),
+                ELEVATED_TOSU_WATCHDOG_SCRIPT,
+            ])
+            .status()
+            .unwrap();
+        assert!(result.success());
+    }
+
+    #[test]
+    fn watchdog_accepts_only_system_install_locations() {
+        for path in SYSTEM_TOSU_PATHS {
+            assert!(ELEVATED_TOSU_WATCHDOG_SCRIPT.contains(path));
+        }
+        assert!(!ELEVATED_TOSU_WATCHDOG_SCRIPT.contains("unlink("));
+        assert!(!ELEVATED_TOSU_WATCHDOG_SCRIPT.contains("os.kill("));
     }
 }

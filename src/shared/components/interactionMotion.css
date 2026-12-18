@@ -1,0 +1,215 @@
+/* Keep the shell still; distinguish centered workflows from anchored panels.
+   Restrict animated properties to opacity and transforms. Radix consumes the
+   closed-state keyframes to keep portaled content mounted through its exit. */
+:root {
+  --opp-motion-page-ms: 170;
+  --opp-motion-section-ms: 140;
+  --opp-motion-enter-ease: cubic-bezier(.16, 1, .3, 1);
+  --opp-motion-exit-ease: var(--opp-motion-enter-ease);
+  --opp-motion-feedback: 120ms;
+  --opp-motion-select: 160ms;
+  --opp-motion-press-scale: .975;
+  --opp-motion-fade-in: 140ms;
+  --opp-motion-fade-out: 110ms;
+  --opp-motion-dialog-in: 185ms;
+  --opp-motion-dialog-out: 125ms;
+  --opp-motion-workspace-in: 215ms;
+  --opp-motion-workspace-out: 145ms;
+  --opp-motion-anchored-in: 165ms;
+  --opp-motion-anchored-out: 110ms;
+}
+
+[data-opp-motion="scrim"][data-state="open"] {
+  animation: opp-scrim-show var(--opp-motion-fade-in) var(--opp-motion-enter-ease) backwards;
+}
+
+[data-opp-motion="scrim"][data-state="closed"] {
+  animation: opp-scrim-hide var(--opp-motion-fade-out) var(--opp-motion-exit-ease) both;
+  pointer-events: none;
+}
+
+:is([data-opp-motion="dialog"], [data-opp-motion="workspace"], [data-opp-motion="anchored"])[data-state="open"] {
+  animation: opp-panel-show var(--opp-panel-in) var(--opp-motion-enter-ease) backwards;
+}
+
+:is([data-opp-motion="dialog"], [data-opp-motion="workspace"], [data-opp-motion="anchored"])[data-state="closed"] {
+  animation: opp-panel-hide var(--opp-panel-out) var(--opp-motion-exit-ease) both;
+  pointer-events: none;
+}
+
+[data-opp-motion="dialog"] {
+  --opp-panel-in: var(--opp-motion-dialog-in);
+  --opp-panel-out: var(--opp-motion-dialog-out);
+  --opp-panel-offset: 8px;
+  --opp-panel-scale: .985;
+}
+
+[data-opp-motion="workspace"] {
+  --opp-panel-in: var(--opp-motion-workspace-in);
+  --opp-panel-out: var(--opp-motion-workspace-out);
+  --opp-panel-offset: 12px;
+  --opp-panel-scale: .99;
+}
+
+[data-opp-motion="anchored"] {
+  --opp-panel-in: var(--opp-motion-anchored-in);
+  --opp-panel-out: var(--opp-motion-anchored-out);
+  --opp-panel-offset: -6px;
+  --opp-panel-scale: .99;
+  transform-origin: top right;
+}
+
+@keyframes opp-scrim-show { from { opacity: 0; } }
+@keyframes opp-scrim-hide { to { opacity: 0; } }
+
+@keyframes opp-panel-show {
+  from { opacity: 0; transform: var(--opp-panel-base-transform, translate(0)) translateY(var(--opp-panel-offset)) scale(var(--opp-panel-scale)); }
+}
+
+@keyframes opp-panel-hide {
+  to { opacity: 0; transform: var(--opp-panel-base-transform, translate(0)) translateY(calc(var(--opp-panel-offset) * .65)) scale(var(--opp-panel-scale)); }
+}
+
+
+.opp-notification {
+  animation: opp-scrim-show var(--opp-motion-fade-in) var(--opp-motion-enter-ease) backwards;
+}
+[data-opp-motion="notice"][data-state="closed"] {
+  animation: opp-scrim-hide var(--opp-motion-fade-out) ease both;
+  pointer-events: none;
+}
+
+[data-opp-motion="drawer"][data-state="open"] {
+  animation: opp-drawer-show var(--opp-panel-in, 225ms) var(--opp-motion-enter-ease) backwards;
+}
+[data-opp-motion="drawer"][data-state="closed"] {
+  animation: opp-drawer-hide var(--opp-panel-out, 145ms) var(--opp-motion-exit-ease) both;
+  pointer-events: none;
+}
+@keyframes opp-drawer-show {
+  from { opacity: 0; transform: translateX(var(--opp-drawer-offset, 28px)); }
+}
+@keyframes opp-drawer-hide {
+  to { opacity: 0; transform: translateX(var(--opp-drawer-offset, 28px)); }
+}
+
+.opp-motion-menu {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  translate: 0 calc(var(--opp-menu-direction, -1) * var(--opp-menu-offset, 4px));
+  transition: opacity var(--opp-motion-fade-out) ease,
+    translate var(--opp-motion-fade-out) var(--opp-motion-exit-ease),
+    visibility 0s linear var(--opp-motion-fade-out);
+}
+.opp-motion-menu[data-placement="top"] { --opp-menu-direction: 1; }
+.opp-motion-menu[data-state="open"] {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  translate: 0;
+  transition: opacity var(--opp-motion-fade-in) ease,
+    translate var(--opp-motion-fade-in) var(--opp-motion-enter-ease);
+}
+
+.opp-motion-confirm {
+  animation: opp-motion-confirm 240ms var(--opp-motion-enter-ease) backwards;
+}
+@keyframes opp-motion-confirm {
+  from { opacity: .55; scale: .85; }
+  70% { scale: 1.06; }
+}
+
+/* Use individual transform properties so feedback composes with existing positioning. */
+.opp-action {
+  transition: scale var(--opp-motion-feedback) var(--opp-motion-enter-ease),
+    color var(--opp-motion-feedback) ease, background-color var(--opp-motion-feedback) ease;
+}
+.opp-action:not(:disabled):active {
+  scale: var(--opp-motion-press-scale, 1);
+}
+
+.opp-selection-indicator {
+  position: absolute;
+  background: var(--theme-primary);
+  border-radius: 2px;
+  pointer-events: none;
+}
+.opp-selection-indicator-bottom { inset: auto 0 0; height: 2px; }
+.opp-selection-indicator-left { inset: 20% auto 20% 0; width: 2px; }
+
+.opp-control-track :is([aria-selected="true"], [aria-pressed="true"]):has(> .opp-selection-indicator) {
+  box-shadow: none;
+}
+
+.opp-motion-arrive {
+  animation: opp-motion-arrive var(--opp-motion-select) var(--opp-motion-enter-ease) backwards;
+}
+.opp-motion-stagger > :nth-child(-n+4) {
+  animation: opp-motion-arrive var(--opp-motion-select) var(--opp-motion-enter-ease) backwards;
+}
+.opp-motion-stagger > :nth-child(2) { animation-delay: 30ms; }
+.opp-motion-stagger > :nth-child(3) { animation-delay: 60ms; }
+.opp-motion-stagger > :nth-child(4) { animation-delay: 90ms; }
+
+@keyframes opp-motion-arrive {
+  from { opacity: .72; translate: 0 4px; }
+}
+
+/* Legacy CSS transitions settle immediately. Portaled panels opt into short fades. */
+:root.reduce-motion {
+  --opp-motion-press-scale: 1;
+  --opp-menu-offset: 0px;
+  --opp-motion-fade-in: 80ms;
+  --opp-motion-fade-out: 65ms;
+}
+:root.reduce-motion :where(:not([data-opp-motion])),
+:root.reduce-motion *::before,
+:root.reduce-motion *::after {
+  scroll-behavior: auto !important;
+  animation-duration: 0.01ms !important;
+  animation-delay: 0ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  transition-delay: 0ms !important;
+}
+:root.reduce-motion [data-opp-motion] {
+  --opp-panel-offset: 0px;
+  --opp-drawer-offset: 0px;
+  --opp-panel-scale: 1;
+  --opp-panel-in: var(--opp-motion-fade-in);
+  --opp-panel-out: var(--opp-motion-fade-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --opp-motion-press-scale: 1;
+    --opp-menu-offset: 0px;
+    --opp-motion-fade-in: 80ms;
+    --opp-motion-fade-out: 65ms;
+  }
+  :where(:not([data-opp-motion])),
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+  }
+  [data-opp-motion] {
+    --opp-panel-offset: 0px;
+    --opp-drawer-offset: 0px;
+    --opp-panel-scale: 1;
+    --opp-panel-in: var(--opp-motion-fade-in);
+    --opp-panel-out: var(--opp-motion-fade-out);
+  }
+}
+
+@starting-style {
+  .opp-motion-menu[data-state="open"] {
+    opacity: 0;
+    translate: 0 calc(var(--opp-menu-direction, -1) * var(--opp-menu-offset, 4px));
+  }
+}

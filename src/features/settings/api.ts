@@ -13,6 +13,7 @@ export function useSettings() {
       local_beatmap_presence_scope: "all" as const,
       page_onboarding_versions: {},
       ignored_update_version: null,
+      hidden_sidebar_features: [],
       reduce_motion: false,
       similarity_index_directory: null,
       mania_similarity_index_directory: null,
@@ -49,8 +50,25 @@ export function useSettings() {
         open_settings: "Alt+,",
       },
       similarity_preferences: defaultSimilarityPreferences,
+      overlay_enabled: false,
+      overlay_show_with_game: true,
+      overlay_auto_hide_on_game_exit: true,
+      overlay_corner: "TopRight" as const,
+      overlay_hotkey_toggle: "Control+Shift+O",
+      overlay_click_through: true,
+      overlay_mp_auto_download: true,
+      overlay_start_tosu_with_game: true,
+      overlay_ingame_enabled: false,
+      overlay_irc_username: null,
+      translation_provider: "google_free",
+      translation_enabled: true,
+      translation_target_lang: "zh",
+      translation_outgoing_target_lang: "en",
+      translation_api_base_url: null,
+      translation_api_model: null,
     }),
-    staleTime: Infinity,
-    retry: false,
+    // 不设 staleTime：设置项会被 OTD/TOSU 路径选择等后端流程在页面外修改，
+    // 挂载时重新拉取才能保证「整份设置回写」的页面拿到最新快照，
+    // 避免用过期数据覆盖后端刚写入的值。
   });
 }

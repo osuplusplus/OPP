@@ -1,3 +1,5 @@
+import { useId } from "react";
+import { SelectionIndicator } from "./SelectionIndicator";
 import type { Ruleset } from "../types/osu";
 import { rulesetLabels } from "../lib/format";
 import { cn } from "../lib/cn";
@@ -14,6 +16,7 @@ export function ModeSwitch({
   onChange: (mode: Ruleset) => void;
   compact?: boolean;
 }) {
+  const group = useId();
   return (
     <div
       aria-label="游戏模式"
@@ -36,6 +39,7 @@ export function ModeSwitch({
         >
           <RulesetIcon mode={mode} className="size-4" />
           <span>{rulesetLabels[mode]}</span>
+          {value === mode && <SelectionIndicator group={group} />}
         </button>
       ))}
     </div>

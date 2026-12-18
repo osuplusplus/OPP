@@ -1,3 +1,4 @@
+import { osuBeatmapUrl } from "../../shared/lib/osuUrl";
 import { useEffect, useRef } from "react";
 import { MoreHorizontal, Music2, StickyNote, Tags, Trophy } from "lucide-react";
 import type { CollectionBrowseRow } from "../../shared/types/osu";
@@ -29,6 +30,10 @@ export function CollectionBeatmapRow({ row, search, onOpen, onRecord, onDetail, 
   };
   const preview = beatmapPreviewRoute(row.entry.beatmap_id);
   const score = row.record.representative ?? row.latest_score;
+  const mods = row.pool_mods?.map(({ acronym }) => acronym).join(" + ");
+  const modSettings = row.pool_mods?.flatMap(({ acronym, settings }) =>
+    settings ? [`${acronym} ${JSON.stringify(settings)}`] : [],
+  ).join("\n");
   return <article className="collection-beatmap-row" data-row-key={row.key}>
     <span className="collection-slot" data-group={collectionSlotGroup(row.slot)} aria-label={`图位 ${row.slot || "未分配"}`}><strong>{row.slot || "—"}</strong><small>{local?.ruleset === "mania" ? `${collectionMetric(local.cs, 0)}K` : (local?.ruleset ?? row.entry.ruleset ?? "osu").replace("fruits", "catch")}</small></span>
     <div className="collection-map-cell"><button className="collection-map-main" onClick={onOpen} aria-label={`打开谱面 ${row.entry.title} ${row.entry.difficulty_name}`}>
@@ -46,6 +51,7 @@ export function CollectionBeatmapRow({ row, search, onOpen, onRecord, onDetail, 
     <button className="collection-row-record" aria-label={`编辑 ${row.entry.title} 的标签和笔记`} onClick={onRecord}>
       <span className="collection-tags">{row.record.tags.length ? row.record.tags.slice(0, 3).map((tag, i) => <span style={{ color: tag.color, borderColor: tag.color }} key={i}>{tag.name}</span>) : <span className="collection-empty-tag"><Tags size={12} />添加标记</span>}{row.record.tags.length > 3 && <span>+{row.record.tags.length - 3}</span>}{row.selected_by && <span className="collection-picker" title={`选图人：${row.selected_by}`}>选图 · {row.selected_by}</span>}</span>
       {(row.is_custom || row.is_original) && <small className="collection-pool-flags">{[row.is_custom && "比赛定制", row.is_original && "原创"].filter(Boolean).join(" · ")}</small>}
+      {mods !== undefined && <small title={modSettings || undefined}>{mods ? `图位 Mods · ${mods}` : "图位未指定 Mods"}</small>}
       {row.pool_comment && <small className="collection-pool-comment" title={row.pool_comment}><span>比赛</span><span>{row.pool_comment}</span></small>}
       <small title={row.record.note || undefined}><StickyNote size={12} /><span>{row.record.note || "记录打法、选图意向或练习目标…"}</span></small>
     </button>
@@ -65,7 +71,7 @@ export function CollectionBeatmapRow({ row, search, onOpen, onRecord, onDetail, 
         if (local.resource.client === "stable" && local.resource.logical_path) await desktopApi.openLocalResourceInExplorer("stable", local.resource.logical_path);
         else { const directory = await desktopApi.chooseDirectory("选择 .osz 导出位置"); if (directory) onNotice(`已导出：${await desktopApi.exportLocalBeatmapSet(local.resource.client, local.set_key, directory)}`); }
       })}>{local?.resource.client === "lazer" ? "导出 .osz" : "打开本地文件"}</button>
-      <button disabled={!row.entry.beatmap_id} onClick={() => void run(() => desktopApi.openExternal(`https://osu.ppy.sh/beatmaps/${row.entry.beatmap_id}`))}>谱面官网</button>
+      <button disabled={!row.entry.beatmap_id} onClick={() => void run(() => desktopApi.openExternal(osuBeatmapUrl(row.entry.beatmap_id!)))}>谱面官网</button>
       {!local && <button disabled={row.read_only} onClick={() => void run(() => onDownload(row.folder_id))}>{row.is_custom || row.source_slot ? "导入收藏夹到 Stable" : "补齐收藏夹谱面"}</button>}
       <button onClick={() => void run(onRecord)}>编辑个人记录</button>
       <button className="is-danger" disabled={row.read_only} onClick={() => void run(() => onChanged(row.folder_id, row.entry.id))}>移出收藏夹</button>
