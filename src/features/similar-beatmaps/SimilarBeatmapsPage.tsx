@@ -15,7 +15,7 @@ import { LocalLibraryBackdrop } from "../local-analysis/LocalLibraryBackdrop";
 import { normalizePreviewUrl } from "../online-beatmaps/filters";
 import { requestBeatmapDownload } from "../beatmap-downloads/api";
 import { settingsQueryKey, useSettings } from "../settings/api";
-import { similarityIndexStatusKey, similarityRecommendationKey, useSimilarityIndexStatus, useSimilarityQuery, useSimilarityRecommendation } from "./api";
+import { similarityRecommendationKey, useSimilarityIndexStatus, useSimilarityQuery, useSimilarityRecommendation } from "./api";
 import { createSimilarityRequest, defaultSimilarityPreferences } from "./defaults";
 import { ManiaSimilarBeatmapsPage } from "./ManiaSimilarBeatmapsPage";
 import { onlineBeatmapRouteForSimilarityResult, parseSimilarityLaunch } from "./navigation";
@@ -58,7 +58,6 @@ function StandardSimilarBeatmapsPage() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<RecommendationHistoryEntry[]>(() => getTodayRecommendationHistory("osu"));
   const [filterToday, setFilterToday] = useState(() => getFilterTodayRecommended("osu"));
-  const [configuring, setConfiguring] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [playingId, setPlayingId] = useState<number | null>(null);
   const [previewLoadingId, setPreviewLoadingId] = useState<number | null>(null);
@@ -82,7 +81,7 @@ function StandardSimilarBeatmapsPage() {
   const source = recommendedBy ?? response?.target ?? null;
 
   useEffect(() => { standardSession = { request, response, recommendation, selectedId }; }, [recommendation, request, response, selectedId]);
-  useEffect(() => () => { audioRef.current?.pause(); if (preferenceTimer.current) clearTimeout(preferenceTimer.current); }, []);
+  useEffect(() => () => { recommendationRun.current += 1; audioRef.current?.pause(); if (preferenceTimer.current) clearTimeout(preferenceTimer.current); }, []);
   useEffect(() => { audioRef.current?.pause(); audioRef.current = null; }, [selected?.beatmap_id]);
   useEffect(() => { if (audioRef.current) audioRef.current.volume = previewVolume / 100; }, [previewVolume]);
 
@@ -129,12 +128,12 @@ function StandardSimilarBeatmapsPage() {
     resetResultState(); recommendationRun.current = run;
     const clean = (value: OsuSimilarityRecommendationResponse): OsuSimilarityRecommendationResponse => filterToday ? ({ ...value, results: excludeTodayRecommendedResults(value.results, "osu") }) : value;
     const fullRequest = { ruleset: "osu" as const, kind, weighting: effectiveWeighting, filters: { ...request.filters }, result_limit: request.result_limit, excluded_beatmap_ids: filterToday ? [...getTodayRecommendedBeatmapIds("osu")] : [] };
-    const fullKey = similarityRecommendationKey(fullRequest);
+    const fullKey = similarityRecommendationKey(fullRequest, status.directory);
     const complete = (value: OsuSimilarityRecommendationResponse) => { if (recommendationRun.current !== run) return; queryClient.setQueryData(fullKey, value); setRecommendation((current) => mergeRecommendation(current, clean(value))); setRecommendationCompleting(false); };
     const cached = queryClient.getQueryData<OsuSimilarityRecommendationResponse>(fullKey);
     if (cached) { complete(cached); return; }
     const quickRequest = { ...fullRequest, result_limit: 5, seed_limit: 5 };
-    const quickKey = similarityRecommendationKey(quickRequest);
+    const quickKey = similarityRecommendationKey(quickRequest, status.directory);
     const finish = () => { if (fullRequest.result_limit <= 5) return; setRecommendationCompleting(true); void desktopApi.recommendSimilarBeatmaps(fullRequest).then((value) => { if (value.ruleset === "osu") complete(value); }).catch((error) => { if (recommendationRun.current === run) { setRecommendationCompleting(false); setNotice(errorMessage(error)); } }); };
     const quickCached = queryClient.getQueryData<OsuSimilarityRecommendationResponse>(quickKey);
     if (quickCached) { setRecommendation(clean(quickCached)); finish(); return; }
@@ -143,9 +142,12 @@ function StandardSimilarBeatmapsPage() {
 
   async function chooseIndex() {
     const directory = await desktopApi.chooseDirectory("选择相似谱面索引目录", status.directory ?? undefined); if (!directory) return;
-    setConfiguring(true); setNotice(null);
-    try { const value = await desktopApi.configureSimilarityIndex("osu", directory); queryClient.setQueryData(similarityIndexStatusKey("osu"), value); await queryClient.invalidateQueries({ queryKey: settingsQueryKey }); resetResultState(); }
-    catch (error) { setNotice(errorMessage(error)); } finally { setConfiguring(false); }
+    setNotice(null);
+    try {
+      await statusQuery.configure(directory);
+      resetResultState();
+      await queryClient.invalidateQueries({ queryKey: settingsQueryKey });
+    } catch (error) { setNotice(errorMessage(error)); }
   }
 
   function download(result: SimilarityResult) {
@@ -164,14 +166,14 @@ function StandardSimilarBeatmapsPage() {
   function openOnline(result: SimilarityResult) { standardSession = { request, response, recommendation, selectedId: result.beatmap_id }; navigate(onlineBeatmapRouteForSimilarityResult(result), { state: { returnTo: "/online/similar" } }); }
 
   if (statusQuery.isLoading) return <><PageHeader title="相似谱面" description="正在检查本地相似谱面索引。" /><EmptyState title="正在校验本地索引" description="正在以只读方式检查本机配置。" icon={<RefreshCw className="animate-spin" size={22} />} /></>;
-  if (status.state !== "ready") return <><PageHeader title="相似谱面" description="从本地私有索引中寻找特征相近的 osu!standard 谱面。" />{notice ? <p className="online-notice" role="alert">{notice}</p> : null}<IndexUnavailable status={status} busy={configuring || statusQuery.isFetching} onChoose={() => void chooseIndex()} onRetry={() => void statusQuery.refetch()} /></>;
+  if (status.state !== "ready") return <><PageHeader title="相似谱面" description="从本地私有索引中寻找特征相近的 osu!standard 谱面。" />{notice ? <p className="online-notice" role="alert">{notice}</p> : null}<IndexUnavailable status={status} busy={statusQuery.isFetching} onChoose={() => void chooseIndex()} onRetry={() => void statusQuery.refetch()} /></>;
 
-  const busy = similarityQuery.isPending || similarityRecommendation.isPending;
+  const busy = statusQuery.isFetching || similarityQuery.isPending || similarityRecommendation.isPending;
   const showHome = !response && !recommendation;
   return <>
     <SimilarityHistoryDialog open={historyOpen} title="今日推荐历史" entries={history} onClose={() => setHistoryOpen(false)} onChoose={(result: AnySimilarityResult) => { setHistoryOpen(false); if (result.ruleset === "osu") openOnline(result); }} />
     <SimilarityMessage message={notice ?? (similarityQuery.error || similarityRecommendation.error ? errorMessage(similarityQuery.error ?? similarityRecommendation.error) : null)} onClose={() => { setNotice(null); similarityQuery.reset(); similarityRecommendation.reset(); }} />
-    {showHome ? <SimilarityHome busy={busy} ruleset="osu" searchValue={searchText} onSearchValueChange={setSearchText} onChoose={runSource} onChooseFile={() => void chooseFile()} onRecommend={recommend} onHistory={() => { setHistory(getTodayRecommendationHistory("osu")); setHistoryOpen(true); }} filterToday={filterToday} onFilterTodayChange={(enabled) => { setFilterToday(enabled); setFilterTodayRecommended("osu", enabled); }} status={<><span>索引已就绪 · {status.record_count?.toLocaleString() ?? "已校验"} 条记录</span><button type="button" disabled={statusQuery.isFetching} onClick={() => statusQuery.revalidate()}>重新校验</button><button type="button" onClick={() => void chooseIndex()}>更换目录</button></>} /> : stageResult && source ? <SimilarityStage
+    {showHome ? <SimilarityHome busy={busy} ruleset="osu" searchValue={searchText} onSearchValueChange={setSearchText} onChoose={runSource} onChooseFile={() => void chooseFile()} onRecommend={recommend} onHistory={() => { setHistory(getTodayRecommendationHistory("osu")); setHistoryOpen(true); }} filterToday={filterToday} onFilterTodayChange={(enabled) => { setFilterToday(enabled); setFilterTodayRecommended("osu", enabled); }} status={<><span>索引已就绪 · {status.record_count?.toLocaleString() ?? "已校验"} 条记录</span><button type="button" disabled={busy} onClick={() => statusQuery.revalidate()}>重新校验</button><button type="button" disabled={busy} onClick={() => void chooseIndex()}>更换目录</button></>} /> : stageResult && source ? <SimilarityStage
       result={stageResult} source={source} index={selectedIndex} total={results.length || allResults.length} emptyMessage={results.length ? null : "请重新打开筛选调整条件；来源谱面和当前舞台会保持不变。"} recommendation={Boolean(recommendation)} playing={playingId === stageResult.beatmap_id} previewLoading={previewLoadingId === stageResult.beatmap_id} completing={recommendationCompleting}
       onHome={resetResultState}
       onDisplayed={() => { if (recommendation && selected) recordDisplayedRecommendation(selected, "osu"); }}

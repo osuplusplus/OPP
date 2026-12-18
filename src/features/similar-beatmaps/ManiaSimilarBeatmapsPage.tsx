@@ -13,7 +13,7 @@ import { openCollectionDialog } from "../collections/events";
 import { normalizePreviewUrl } from "../online-beatmaps/filters";
 import { requestBeatmapDownload } from "../beatmap-downloads/api";
 import { settingsQueryKey, useSettings } from "../settings/api";
-import { similarityIndexStatusKey, similarityRecommendationKey, useSimilarityIndexStatus, useSimilarityQuery, useSimilarityRecommendation } from "./api";
+import { similarityRecommendationKey, useSimilarityIndexStatus, useSimilarityQuery, useSimilarityRecommendation } from "./api";
 import { createManiaSimilarityRequest } from "./defaults";
 import { defaultManiaCandidateFilters, ManiaCandidateFilters, matchesManiaCandidate, type ManiaCandidateFilterValue } from "./ManiaCandidateFilters";
 import { onlineBeatmapRouteForSimilarityResult, parseSimilarityLaunch } from "./navigation";
@@ -66,7 +66,6 @@ export function ManiaSimilarBeatmapsPage() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<RecommendationHistoryEntry[]>(() => getTodayRecommendationHistory("mania"));
   const [filterToday, setFilterToday] = useState(() => getFilterTodayRecommended("mania"));
-  const [configuring, setConfiguring] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [playingId, setPlayingId] = useState<number | null>(null);
   const [previewLoadingId, setPreviewLoadingId] = useState<number | null>(null);
@@ -87,7 +86,7 @@ export function ManiaSimilarBeatmapsPage() {
   const source = recommendedBy ?? response?.target ?? null;
 
   useEffect(() => { maniaSession = { request, response, recommendation, selectedKey, activeKeyCount }; }, [activeKeyCount, recommendation, request, response, selectedKey]);
-  useEffect(() => () => { audioRef.current?.pause(); }, []);
+  useEffect(() => () => { recommendationRun.current += 1; audioRef.current?.pause(); }, []);
   useEffect(() => { audioRef.current?.pause(); audioRef.current = null; }, [selected?.beatmap_id, selected?.game_mod]);
   useEffect(() => { if (audioRef.current) audioRef.current.volume = previewVolume / 100; }, [previewVolume]);
 
@@ -139,12 +138,12 @@ export function ManiaSimilarBeatmapsPage() {
     resetResultState(); recommendationRun.current = run;
     const clean = (value: ManiaSimilarityRecommendationResponse): ManiaSimilarityRecommendationResponse => filterToday ? ({ ...value, groups: value.groups.map((group) => ({ ...group, results: excludeTodayRecommendedResults(group.results, "mania") })) }) : value;
     const fullRequest = { ruleset: "mania" as const, kind, result_limit: request.result_limit, excluded_beatmap_ids: filterToday ? [...getTodayRecommendedBeatmapIds("mania")] : [], candidate_mods: request.candidate_mods };
-    const fullKey = similarityRecommendationKey(fullRequest);
+    const fullKey = similarityRecommendationKey(fullRequest, status.directory);
     const complete = (value: ManiaSimilarityRecommendationResponse) => { if (recommendationRun.current !== run) return; queryClient.setQueryData(fullKey, value); const cleaned = clean(value); setRecommendation((current) => mergeRecommendation(current, cleaned)); setActiveKeyCount((current) => cleaned.groups.some((group) => group.key_count === current && group.results.length) ? current : cleaned.groups.find((group) => group.results.length)?.key_count ?? 4); setRecommendationCompleting(false); };
     const cached = queryClient.getQueryData<ManiaSimilarityRecommendationResponse>(fullKey);
     if (cached) { complete(cached); return; }
     const quickRequest = { ...fullRequest, result_limit: 5, seed_limit: 5 };
-    const quickKey = similarityRecommendationKey(quickRequest);
+    const quickKey = similarityRecommendationKey(quickRequest, status.directory);
     const finish = () => { if (fullRequest.result_limit <= 5) return; setRecommendationCompleting(true); void desktopApi.recommendSimilarBeatmaps(fullRequest).then((value) => { if (value.ruleset === "mania") complete(value); }).catch((error) => { if (recommendationRun.current === run) { setRecommendationCompleting(false); setNotice(errorMessage(error)); } }); };
     const quickCached = queryClient.getQueryData<ManiaSimilarityRecommendationResponse>(quickKey);
     if (quickCached) { const value = clean(quickCached); setRecommendation(value); setActiveKeyCount(value.groups.find((group) => group.results.length)?.key_count ?? 4); finish(); return; }
@@ -153,9 +152,12 @@ export function ManiaSimilarBeatmapsPage() {
 
   async function chooseIndex() {
     const directory = await desktopApi.chooseDirectory("选择 osu!mania 相似谱面索引目录", status.directory ?? undefined); if (!directory) return;
-    setConfiguring(true); setNotice(null);
-    try { const value = await desktopApi.configureSimilarityIndex("mania", directory); queryClient.setQueryData(similarityIndexStatusKey("mania"), value); await queryClient.invalidateQueries({ queryKey: settingsQueryKey }); resetResultState(); }
-    catch (error) { setNotice(errorMessage(error)); } finally { setConfiguring(false); }
+    setNotice(null);
+    try {
+      await statusQuery.configure(directory);
+      resetResultState();
+      await queryClient.invalidateQueries({ queryKey: settingsQueryKey });
+    } catch (error) { setNotice(errorMessage(error)); }
   }
 
   function download(result: ManiaSimilarityResult) {
@@ -174,9 +176,9 @@ export function ManiaSimilarBeatmapsPage() {
   function openOnline(result: ManiaSimilarityResult) { if (!result.online_url) return; maniaSession = { request, response, recommendation, selectedKey: resultKey(result), activeKeyCount }; navigate(onlineBeatmapRouteForSimilarityResult(result), { state: { returnTo: "/online/similar" } }); }
 
   if (statusQuery.isLoading) return <><PageHeader title="相似谱面" description="正在检查本地 Mania 相似谱面索引。" /><EmptyState title="正在校验 Mania 索引" description="正在以只读方式检查本机配置。" icon={<RefreshCw className="animate-spin" size={22} />} /></>;
-  if (status.state !== "ready") return <><PageHeader title="相似谱面" description="从本地私有索引中寻找特征相近的 osu!mania 谱面。" />{notice ? <p className="online-notice" role="alert">{notice}</p> : null}<IndexUnavailable status={status} busy={configuring || statusQuery.isFetching} onChoose={() => void chooseIndex()} onRetry={() => void statusQuery.refetch()} /></>;
+  if (status.state !== "ready") return <><PageHeader title="相似谱面" description="从本地私有索引中寻找特征相近的 osu!mania 谱面。" />{notice ? <p className="online-notice" role="alert">{notice}</p> : null}<IndexUnavailable status={status} busy={statusQuery.isFetching} onChoose={() => void chooseIndex()} onRetry={() => void statusQuery.refetch()} /></>;
 
-  const busy = similarityQuery.isPending || similarityRecommendation.isPending;
+  const busy = statusQuery.isFetching || similarityQuery.isPending || similarityRecommendation.isPending;
   const showHome = !response && !recommendation;
   const modControls = <div className="flex flex-wrap items-center gap-2" title="点按 NM / DT / HT 切换候选 Mod 池（可多选，至少保留一个）；高亮项为参考 Mod，混池时可通过下拉调整。">{MANIA_MODS.map((gameMod) => {
     const inPool = request.candidate_mods.includes(gameMod);
@@ -187,7 +189,7 @@ export function ManiaSimilarBeatmapsPage() {
   return <>
     <SimilarityHistoryDialog open={historyOpen} title="今日 Mania 推荐历史" entries={history} onClose={() => setHistoryOpen(false)} onChoose={(result: AnySimilarityResult) => { if (result.ruleset === "mania" && result.online_url) { setHistoryOpen(false); openOnline(result); } }} />
     <SimilarityMessage message={notice ?? (similarityQuery.error || similarityRecommendation.error ? errorMessage(similarityQuery.error ?? similarityRecommendation.error) : null)} onClose={() => { setNotice(null); similarityQuery.reset(); similarityRecommendation.reset(); }} />
-    {showHome ? <><SimilarityHome busy={busy} ruleset="mania" searchValue={searchText} onSearchValueChange={setSearchText} onChoose={runSource} onChooseFile={() => void chooseFile()} onRecommend={recommend} onHistory={() => { setHistory(getTodayRecommendationHistory("mania")); setHistoryOpen(true); }} filterToday={filterToday} onFilterTodayChange={(enabled) => { setFilterToday(enabled); setFilterTodayRecommended("mania", enabled); }} status={<><span>Mania 索引已就绪 · {status.record_count?.toLocaleString() ?? "已校验"} 条记录</span><button type="button" disabled={statusQuery.isFetching} onClick={() => statusQuery.revalidate()}>重新校验</button><button type="button" onClick={() => void chooseIndex()}>更换目录</button></>} /><div className="mx-auto -mt-16 flex max-w-[820px] justify-center">{modControls}</div></> : stageResult && source ? <SimilarityStage
+    {showHome ? <><SimilarityHome busy={busy} ruleset="mania" searchValue={searchText} onSearchValueChange={setSearchText} onChoose={runSource} onChooseFile={() => void chooseFile()} onRecommend={recommend} onHistory={() => { setHistory(getTodayRecommendationHistory("mania")); setHistoryOpen(true); }} filterToday={filterToday} onFilterTodayChange={(enabled) => { setFilterToday(enabled); setFilterTodayRecommended("mania", enabled); }} status={<><span>Mania 索引已就绪 · {status.record_count?.toLocaleString() ?? "已校验"} 条记录</span><button type="button" disabled={busy} onClick={() => statusQuery.revalidate()}>重新校验</button><button type="button" disabled={busy} onClick={() => void chooseIndex()}>更换目录</button></>} /><div className="mx-auto -mt-16 flex max-w-[820px] justify-center">{modControls}</div></> : stageResult && source ? <SimilarityStage
       result={stageResult} source={source} index={selectedIndex} total={results.length || unfilteredResults.length} emptyMessage={results.length ? null : "请重新打开筛选调整条件；来源谱面和当前舞台会保持不变。"} recommendation={Boolean(recommendation)} playing={playingId === stageResult.beatmap_id} previewLoading={previewLoadingId === stageResult.beatmap_id} completing={recommendationCompleting}
       onHome={resetResultState}
       onDisplayed={() => { if (recommendation && selected) recordDisplayedRecommendation(selected, "mania"); }}
