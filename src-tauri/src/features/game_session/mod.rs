@@ -136,23 +136,163 @@ fn client_from_str(value: &str) -> Option<LocalClient> {
     }
 }
 
+/// 判断目录是否为真正的 osu!lazer 安装内容。stable 与 lazer 的可执行文件
+/// 同名（`osu!.exe`），仅凭它会把 stable 安装目录误认成 lazer。lazer 是
+/// .NET 应用，目录中必有运行时配置 / 主程序集 / 自更新器版本文件之一。
+fn is_lazer_install_directory(directory: &Path) -> bool {
+    directory.join("osu!.exe").is_file()
+        && [
+            "osu!.runtimeconfig.json",
+            "osu!.deps.json",
+            "osu!.dll",
+            "osu.Game.dll",
+            "sq.version",
+        ]
+        .iter()
+        .any(|name| directory.join(name).is_file())
+}
+
+/// 在安装根（含自更新布局的 `current/` 子目录）内查找 lazer 可执行文件。
+/// 找不到真正具有 lazer 特征的安装内容时返回 `None`，绝不回落到 stable 的 exe。
+fn lazer_executable_in(root: &Path) -> Option<PathBuf> {
+    [root.join("current"), root.to_path_buf()]
+        .into_iter()
+        .find_map(|directory| {
+            is_lazer_install_directory(&directory).then(|| directory.join("osu!.exe"))
+        })
+}
+
 /// 解析客户端可执行文件路径。Windows 在安装根目录内查找（lazer 可能装在
 /// `current/` 子目录）；Linux 忽略 `root`，返回平台启动命令名（如 `osu-wine`）。
 pub(crate) fn executable(client: LocalClient, root: &str) -> Option<PathBuf> {
     #[cfg(not(windows))]
     {
-        let _ = root;
+        let _ = (client, root);
         crate::infrastructure::platform::game_command(&client.to_string()).map(PathBuf::from)
     }
     #[cfg(windows)]
     {
         let root = Path::new(root);
-        let names = if client == LocalClient::Lazer {
-            vec![root.join("current").join("osu!.exe"), root.join("osu!.exe")]
+        if client == LocalClient::Lazer {
+            lazer_executable_in(root)
         } else {
-            vec![root.join("osu!.exe")]
+            let executable = root.join("osu!.exe");
+            executable.is_file().then_some(executable)
+        }
+    }
+}
+
+/// 收集 Windows 注册表卸载项中所有 lazer 的安装位置。`opp-core` 的
+/// `lazer_install_candidates()` 只返回第一个名称匹配的 osu! 卸载项，而
+/// stable 的注册表名称也匹配；两者同时安装时可能拿到 stable 的目录。
+#[cfg(windows)]
+fn registered_lazer_install_locations() -> Vec<PathBuf> {
+    use winreg::{
+        RegKey,
+        enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE},
+    };
+
+    const KEYS: [&str; 2] = [
+        r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+    ];
+    let mut locations = Vec::new();
+    let mut push = |location: PathBuf| {
+        if !locations
+            .iter()
+            .any(|known: &PathBuf| same_executable(known, &location))
+        {
+            locations.push(location);
+        }
+    };
+    for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let hive = RegKey::predef(hive);
+        for key_name in KEYS {
+            let Ok(uninstall) = hive.open_subkey(key_name) else {
+                continue;
+            };
+            for subkey_name in uninstall.enum_keys().flatten() {
+                let Ok(subkey) = uninstall.open_subkey(subkey_name) else {
+                    continue;
+                };
+                let Ok(display_name) = subkey.get_value::<String, _>("DisplayName") else {
+                    continue;
+                };
+                let display_name = display_name.to_ascii_lowercase();
+                if !display_name.contains("osu") || !display_name.contains("lazer") {
+                    continue;
+                }
+                if let Ok(location) = subkey.get_value::<String, _>("InstallLocation")
+                    && !location.trim().is_empty()
+                {
+                    push(PathBuf::from(location.trim().trim_matches('"')));
+                    continue;
+                }
+                if let Ok(uninstall) = subkey.get_value::<String, _>("UninstallString")
+                    && let Some(directory) = uninstall_executable_directory(&uninstall)
+                {
+                    push(directory);
+                }
+            }
+        }
+    }
+    locations
+}
+
+/// 从卸载命令中取出可执行文件所在目录，例如
+/// `"D:\osu!\Update.exe" --uninstall` → `D:\osu!`。
+#[cfg(windows)]
+fn uninstall_executable_directory(value: &str) -> Option<PathBuf> {
+    let value = value.trim();
+    let executable = if let Some(rest) = value.strip_prefix('"') {
+        rest.split('"').next()?
+    } else {
+        value.split_whitespace().next()?
+    };
+    Path::new(executable).parent().map(Path::to_path_buf)
+}
+
+/// 解析客户端安装根与可执行文件。lazer 会先校验目录具有真正的 lazer 安装
+/// 特征；数据源解析得到的安装根若被 stable 的注册表项抢占，则继续尝试平台
+/// 候选目录与完整的 lazer 卸载项，避免把 `.osz` 交给 stable 导入。
+pub(crate) fn resolve_client_install(
+    local_analysis: &crate::features::local_analysis::LocalAnalysisService,
+    client: LocalClient,
+) -> Option<(PathBuf, PathBuf)> {
+    #[cfg(not(windows))]
+    {
+        let _ = local_analysis;
+        executable(client, "").map(|executable| (PathBuf::new(), executable))
+    }
+    #[cfg(windows)]
+    {
+        let source = local_analysis.source_status(client).ok();
+        if client == LocalClient::Stable {
+            let root = PathBuf::from(source?.install_root?);
+            let executable = executable(client, &root.to_string_lossy())?;
+            return Some((root, executable));
+        }
+
+        let mut roots = Vec::new();
+        if let Some(source) = source {
+            roots.extend(source.install_root.into_iter().map(PathBuf::from));
+            roots.extend(source.data_root.into_iter().map(PathBuf::from));
+        }
+        roots.extend(crate::infrastructure::platform::lazer_install_candidates());
+        let mut seen = std::collections::HashSet::new();
+        let mut first_match = |roots: Vec<PathBuf>| {
+            roots.into_iter().find_map(|root| {
+                let key = root.to_string_lossy().to_ascii_lowercase();
+                if !seen.insert(key) {
+                    return None;
+                }
+                executable(client, &root.to_string_lossy()).map(|executable| (root, executable))
+            })
         };
-        names.into_iter().find(|path| path.is_file())
+        if let Some(found) = first_match(roots) {
+            return Some(found);
+        }
+        first_match(registered_lazer_install_locations())
     }
 }
 
@@ -171,11 +311,7 @@ fn scan_game_status(
             let executable = {
                 #[cfg(windows)]
                 {
-                    local_analysis
-                        .source_status(client)
-                        .ok()
-                        .and_then(|source| source.install_root)
-                        .and_then(|root| executable(client, &root))
+                    resolve_client_install(local_analysis, client).map(|(_, executable)| executable)
                 }
                 #[cfg(not(windows))]
                 {
@@ -484,16 +620,16 @@ pub(crate) fn lazer_beatmap_uri(beatmap_id: i32) -> CommandResult<String> {
 fn game_launch_target(client: LocalClient, state: &AppState) -> CommandResult<LaunchTarget> {
     #[cfg(windows)]
     {
-        let source = state.local_analysis.source_status(client)?;
-        let root = source.install_root.ok_or_else(|| {
-            CommandError::new("GAME_NOT_FOUND", format!("未找到 osu! {client} 安装目录"))
-        })?;
-        let exe = executable(client, &root).ok_or_else(|| {
-            CommandError::new("GAME_NOT_FOUND", "安装目录中未找到 osu! 可执行文件")
-        })?;
+        let (root, exe) =
+            resolve_client_install(&state.local_analysis, client).ok_or_else(|| {
+                CommandError::new(
+                    "GAME_NOT_FOUND",
+                    format!("未找到 osu! {client} 的有效安装目录或可执行文件"),
+                )
+            })?;
         Ok(LaunchTarget {
             exe,
-            working_dir: Some(PathBuf::from(root)),
+            working_dir: Some(root),
         })
     }
     #[cfg(not(windows))]
@@ -850,7 +986,10 @@ pub fn read_game_screenshot(
 mod tests {
     use std::{collections::HashMap, path::Path};
 
-    use super::{ReplayFingerprint, changed_replay_paths, media_path_for_ui, same_executable};
+    use super::{
+        ReplayFingerprint, changed_replay_paths, is_lazer_install_directory, lazer_executable_in,
+        media_path_for_ui, same_executable,
+    };
 
     #[test]
     fn matches_windows_executables_without_case_sensitivity() {
@@ -887,6 +1026,53 @@ mod tests {
         assert_eq!(
             media_path_for_ui(Path::new(r"\\?\D:\osu!\Screenshots\capture.png")),
             r"D:\osu!\Screenshots\capture.png"
+        );
+    }
+
+    /// stable 的安装目录同样包含 `osu!.exe`，不能被当成 lazer 启动。
+    #[test]
+    fn stable_install_directory_is_not_a_lazer_install_directory() {
+        let stable = tempfile::tempdir().unwrap();
+        std::fs::write(stable.path().join("osu!.exe"), []).unwrap();
+        std::fs::create_dir(stable.path().join("Songs")).unwrap();
+        assert!(!is_lazer_install_directory(stable.path()));
+        assert!(lazer_executable_in(stable.path()).is_none());
+    }
+
+    /// 安装器直接布局与自更新 `current/` 布局都应解析到 lazer 的 exe。
+    #[test]
+    fn resolves_both_lazer_install_layouts() {
+        let direct = tempfile::tempdir().unwrap();
+        std::fs::write(direct.path().join("osu!.exe"), []).unwrap();
+        std::fs::write(direct.path().join("osu!.runtimeconfig.json"), b"{}").unwrap();
+        assert_eq!(
+            lazer_executable_in(direct.path()),
+            Some(direct.path().join("osu!.exe"))
+        );
+
+        let updating = tempfile::tempdir().unwrap();
+        let current = updating.path().join("current");
+        std::fs::create_dir(&current).unwrap();
+        std::fs::write(updating.path().join("osu!.exe"), []).unwrap();
+        std::fs::write(current.join("osu!.exe"), []).unwrap();
+        std::fs::write(current.join("osu!.runtimeconfig.json"), b"{}").unwrap();
+        assert_eq!(
+            lazer_executable_in(updating.path()),
+            Some(current.join("osu!.exe"))
+        );
+    }
+
+    /// Windows 上若安装根被 stable 抢占，lazer 的 exe 解析必须失败而不是返回 stable。
+    #[cfg(windows)]
+    #[test]
+    fn lazer_executable_resolution_rejects_stable_root() {
+        let stable = tempfile::tempdir().unwrap();
+        std::fs::write(stable.path().join("osu!.exe"), []).unwrap();
+        let root = stable.path().to_string_lossy();
+        assert!(super::executable(super::LocalClient::Lazer, &root).is_none());
+        assert_eq!(
+            super::executable(super::LocalClient::Stable, &root),
+            Some(stable.path().join("osu!.exe"))
         );
     }
 }
