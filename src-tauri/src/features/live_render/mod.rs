@@ -2456,7 +2456,6 @@ mod repro_tests {
             let mut skin = skin::load_skin(None).unwrap();
             let (atlas, fonts) = build_atlas(None, None, None, &mut skin, 8192, None);
             let mut state = scene::SceneState::new(&game, 1280, 720);
-            state.pro_skin = true;
             let _events = hitsound::collect_events(&game, &game.sample_data);
             let mut renderer = Renderer::new(1280, 720, &atlas);
             let mut list = draw::DrawList::new();
