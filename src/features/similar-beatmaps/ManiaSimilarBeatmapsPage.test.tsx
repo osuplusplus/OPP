@@ -43,6 +43,36 @@ function renderPage() {
 afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); resetManiaSimilaritySessionForTests(); });
 
 describe("mania similarity workspace", () => {
+  it.each(["更换目录", "重新校验"])("refreshes both recommendation stages after %s", async (action) => {
+    const user = userEvent.setup();
+    const directory = action === "更换目录" ? "D:/mania-1.0" : ready.directory;
+    vi.spyOn(desktopApi, "getSimilarityIndexStatus").mockResolvedValue(ready);
+    vi.spyOn(desktopApi, "chooseDirectory").mockResolvedValue(directory);
+    const configure = vi.spyOn(desktopApi, "configureSimilarityIndex").mockResolvedValue({ ...ready, directory });
+    const recommend = vi.spyOn(desktopApi, "recommendSimilarBeatmaps").mockResolvedValue(recommendation);
+    renderPage();
+    const button = { name: /根据最近游玩推荐/ };
+    await user.click(await screen.findByRole("checkbox", { name: "过滤今日已推荐" }));
+    for (let i = 0; i < 2; i++) {
+      await user.click(screen.getByRole("button", button));
+      await screen.findByText("4K One");
+      await user.click(screen.getByRole("button", { name: "返回搜索首页" }));
+    }
+    expect(recommend).toHaveBeenCalledTimes(2);
+    recommend.mockResolvedValue({
+      ...recommendation,
+      groups: [{ key_count: 4, seed_count: 1, results: [{ ...result(4101, 4, "New index"), recommended_by: target }] }],
+    });
+    await user.click(screen.getByRole("button", { name: action }));
+    await waitFor(() => expect(configure).toHaveBeenCalledWith("mania", directory));
+    await waitFor(() => expect(screen.getByRole("button", button)).toBeEnabled());
+    await user.click(screen.getByRole("button", button));
+    await waitFor(() => expect(recommend).toHaveBeenCalledTimes(4));
+    expect(recommend.mock.calls.slice(2)).toEqual(recommend.mock.calls.slice(0, 2));
+    expect(await screen.findByText("New index")).toBeInTheDocument();
+    expect(screen.queryByText("4K One")).not.toBeInTheDocument();
+  });
+
   it.each([[true, true], [true, false], [false, true], [false, false]])("preserves each available MMA pattern independently (reference=%s, candidate=%s)", async (hasSource, hasCandidate) => {
     const user = userEvent.setup();
     vi.spyOn(desktopApi, "getSimilarityIndexStatus").mockResolvedValue(ready);

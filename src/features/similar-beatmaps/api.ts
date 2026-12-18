@@ -10,8 +10,12 @@ export function similarityIndexStatusKey(ruleset: SimilarityRuleset) {
   return ["similarity-index-status", ruleset] as const;
 }
 
-export function similarityRecommendationKey(request: SimilarityRecommendationRequest) {
-  return ["similarity-recommendation", request] as const;
+function recommendationPrefix(ruleset: SimilarityRuleset) {
+  return ["similarity-recommendation", ruleset] as const;
+}
+
+export function similarityRecommendationKey(request: SimilarityRecommendationRequest, directory: string | null) {
+  return [...recommendationPrefix(request.ruleset), directory, request] as const;
 }
 
 export function useSimilarityIndexStatus(ruleset: SimilarityRuleset) {
@@ -22,12 +26,20 @@ export function useSimilarityIndexStatus(ruleset: SimilarityRuleset) {
     staleTime: 30_000,
     retry: false,
   });
-  const revalidate = useMutation({
-    mutationFn: () => desktopApi.configureSimilarityIndex(ruleset, query.data?.directory ?? null),
-    onSuccess: (value) => client.setQueryData(similarityIndexStatusKey(ruleset), value),
+  const configure = useMutation({
+    mutationFn: (directory: string | null) => desktopApi.configureSimilarityIndex(ruleset, directory),
+    onSuccess: (value) => {
+      // 同一目录也可能已经替换了数据包。同步清除本模式的快速和完整推荐。
+      client.removeQueries({ queryKey: recommendationPrefix(ruleset) });
+      client.setQueryData(similarityIndexStatusKey(ruleset), value);
+    },
   });
-  return { ...query, isFetching: query.isFetching || revalidate.isPending,
-    revalidate: () => revalidate.mutate() };
+  return {
+    ...query,
+    isFetching: query.isFetching || configure.isPending,
+    configure: configure.mutateAsync,
+    revalidate: () => configure.mutate(query.data?.directory ?? null),
+  };
 }
 
 export function useSimilarityQuery(ruleset: SimilarityRuleset) {
@@ -40,7 +52,7 @@ export function useSimilarityQuery(ruleset: SimilarityRuleset) {
 
 export function useSimilarityRecommendation(ruleset: SimilarityRuleset) {
   return useMutation({
-    mutationKey: ["similarity-recommendation", ruleset],
+    mutationKey: recommendationPrefix(ruleset),
     mutationFn: (request: SimilarityRecommendationRequest) =>
       desktopApi.recommendSimilarBeatmaps(request),
   });
