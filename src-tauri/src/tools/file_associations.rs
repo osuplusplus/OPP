@@ -11,7 +11,7 @@ use tauri::State;
 
 use crate::{
     error::{CommandError, CommandResult},
-    features::{game_session::executable, local_analysis::LocalClient},
+    features::{game_session::resolve_client_install, local_analysis::LocalClient},
     state::AppState,
 };
 
@@ -146,12 +146,8 @@ pub fn set_default_file_client(
                 ));
             }
         };
-        let source = state.local_analysis.source_status(client)?;
-        let root = source
-            .install_root
+        let (_, executable) = resolve_client_install(&state.local_analysis, client)
             .ok_or_else(|| CommandError::new("GAME_NOT_FOUND", "未找到对应 osu! 客户端安装目录"))?;
-        let executable = executable(client, &root)
-            .ok_or_else(|| CommandError::new("GAME_NOT_FOUND", "安装目录中未找到 osu!.exe"))?;
         let classes = RegKey::predef(HKEY_CURRENT_USER)
             .create_subkey("Software\\Classes")
             .map_err(|error| CommandError::new("REGISTRY_WRITE_FAILED", error.to_string()))?
