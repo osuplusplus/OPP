@@ -70,10 +70,9 @@ const copies: Record<string, PageGuideCopy> = {
     title: "谱面收藏夹",
     summary: "这个页面统一管理 Stable 收藏夹、Lazer 只读收藏和 OPP 分享图包。",
     modules: [
-      { title: "收藏夹内容", purpose: "左侧每个收藏夹模块展示谱面条目、解析状态和待写回状态，并提供导出、补全下载和删除操作。", example: "在某个收藏夹中移除一个难度，确认出现“待写回”后，再使用顶部“写回游戏”。", target: '[data-page-guide-content="true"]' },
-      { title: "新建收藏夹", purpose: "创建一个新的 OPP/Stable 可写收藏夹，之后可从在线、本地或相似谱面页添加难度。", example: "输入“本周练习”，点击创建，再去本地谱面页把目标难度加入其中。", targetText: "新建收藏夹" },
-      { title: "导入分享码", purpose: "解析其他用户提供的 OPPC2 分享码，预览后导入为新的收藏夹。", example: "粘贴以 OPPC2. 开头的分享码，点击解析，核对谱面数量后确认导入。", targetText: "导入分享码" },
-      { title: "游戏来源", purpose: "说明 Stable/Lazer 收藏数据是否可用、是否只读，帮助判断修改能否写回。", example: "看到 Stable 可写、Lazer 只读时，只对 Stable 收藏夹执行删除或写回。", targetText: "游戏来源" },
+      { title: "收藏夹内容", purpose: "收藏夹以网格卡片展示，卡片显示名称、难度数量和待写回、缺失状态，单击进入后可导出、补齐下载或删除。", example: "在某个收藏夹中移除一个难度，确认出现“待写回”后，再使用顶部“补齐并写回 Stable”。", target: '[data-page-guide-content="true"]' },
+      { title: "新建与导入", purpose: "在同一个面板里创建新的 OPP/Stable 可写收藏夹、解析 OPPC2 分享码或导入谱面压缩包；底部还会显示各游戏来源是否可用、是否只读。", example: "点击“新建 / 导入”，输入“本周练习”点击创建；或粘贴以 OPPC2. 开头的分享码，核对谱面数量后确认导入。", target: '[data-page-guide-collections-manage="true"]' },
+      { title: "读取与写回", purpose: "“读取 Stable”和“读取 lazer”重新读取游戏收藏数据，帮助判断修改能否写回；“补齐并写回 Stable”把 OPP 中的修改安全写回 collection.db。", example: "修改收藏夹后点击“补齐并写回 Stable”；游戏侧有改动时，先点“读取 Stable”预览差异。", target: '[data-page-guide-collections-refresh-stable="true"]' },
     ],
   },
   "/online/similar": {

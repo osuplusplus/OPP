@@ -68,4 +68,14 @@ describe("page tour content", () => {
     expect(getPageGuide("/tools/live")?.id).toBe("tools-live");
     expect(getPageGuide("/community/tournaments")?.id).toBe("community-tournaments");
   });
+
+  it("points the collections guide at real toolbar actions instead of text matching", () => {
+    const guide = getPageGuide("/collections");
+    expect(guide?.steps.map((step) => step.target)).toEqual(expect.arrayContaining([
+      '[data-page-guide-content="true"]',
+      '[data-page-guide-collections-manage="true"]',
+      '[data-page-guide-collections-refresh-stable="true"]',
+    ]));
+    expect(guide?.steps.every((step) => step.targetText === undefined)).toBe(true);
+  });
 });

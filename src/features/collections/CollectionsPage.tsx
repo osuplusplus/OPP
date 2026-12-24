@@ -386,8 +386,8 @@ export function CollectionsPage() {
 
   return <>
     <CollectionExplorer folders={collections.data?.folders ?? []} loading={collections.isLoading} failed={collections.isError} onRetry={() => void collections.refetch()} onChanged={changed} onDownload={downloadOneFolder} onNotice={setNotice} toolbar={<>
-      <Button onClick={() => setManageOpen(true)} size="sm" variant="secondary"><FolderPlus className="size-4" />新建 / 导入</Button>
-      <Button disabled={busy} onClick={() => void refresh("stable")} size="sm" variant="secondary"><RefreshCw className="size-3.5" />读取 Stable</Button>
+      <Button data-page-guide-collections-manage="true" onClick={() => setManageOpen(true)} size="sm" variant="secondary"><FolderPlus className="size-4" />新建 / 导入</Button>
+      <Button data-page-guide-collections-refresh-stable="true" disabled={busy} onClick={() => void refresh("stable")} size="sm" variant="secondary"><RefreshCw className="size-3.5" />读取 Stable</Button>
       <Button disabled={busy} onClick={() => void refresh("lazer")} size="sm" variant="secondary"><RefreshCw className="size-3.5" />读取 lazer</Button>
       <Button disabled={busy} onClick={() => setLazerExportOpen(true)} size="sm" variant="secondary"><Share2 className="size-3.5" />导出给 lazer</Button>
       <Button disabled={busy} loading={busy} onClick={() => setStableExportOpen(true)} size="sm" variant="secondary"><Save className="size-3.5" />补齐并写回 Stable</Button>

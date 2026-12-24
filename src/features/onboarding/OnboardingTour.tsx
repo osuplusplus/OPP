@@ -20,21 +20,32 @@ function clamp(value: number, minimum: number, maximum: number) {
   return Math.min(Math.max(value, minimum), Math.max(minimum, maximum));
 }
 
-function findStepTarget(step: OnboardingStep) {
-  if (step.target) return document.querySelector<HTMLElement>(step.target);
+/*
+ * 目标选择必须排除引导自身子树：面板 h2 的标题与步骤名相同，若参与匹配，
+ * 高亮框会追踪自己的标题，面板又依赖高亮框定位，形成每帧横跳的反馈回路。
+ */
+function firstOutside<T extends HTMLElement>(candidates: T[], exclude: HTMLElement | null) {
+  return candidates.find((candidate) => !exclude?.contains(candidate)) ?? null;
+}
+
+function findStepTarget(step: OnboardingStep, exclude: HTMLElement | null) {
+  if (step.target) {
+    return firstOutside(Array.from(document.querySelectorAll<HTMLElement>(step.target)), exclude);
+  }
   if (!step.targetText) return null;
   const selector = step.targetTextSelector ?? "h2, h3, summary, button, [role='group']";
-  const candidates = Array.from(document.querySelectorAll<HTMLElement>(selector));
   const text = step.targetText.trim();
+  const candidates = Array.from(document.querySelectorAll<HTMLElement>(selector))
+    .filter((candidate) => !exclude?.contains(candidate));
   return candidates.find((candidate) => candidate.textContent?.trim() === text)
     ?? candidates.find((candidate) => candidate.textContent?.includes(text))
     ?? null;
 }
 
-function expandForStep(step: OnboardingStep) {
-  const target = findStepTarget(step);
+function expandForStep(step: OnboardingStep, exclude: HTMLElement | null) {
+  const target = findStepTarget(step, exclude);
   const expandable = step.expandSelector
-    ? document.querySelector<HTMLElement>(step.expandSelector)
+    ? firstOutside(Array.from(document.querySelectorAll<HTMLElement>(step.expandSelector)), exclude)
     : step.expandTarget
       ? target
       : null;
@@ -76,6 +87,7 @@ export function OnboardingTour({
   const [targetBox, setTargetBox] = useState<TargetBox | null>(null);
   const [panelPosition, setPanelPosition] = useState<PanelPosition | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
   const step = steps[stepIndex];
 
@@ -85,9 +97,10 @@ export function OnboardingTour({
   }, []);
 
   useLayoutEffect(() => {
-    const restoreExpandedState = expandForStep(step);
+    const exclude = rootRef.current;
+    const restoreExpandedState = expandForStep(step, exclude);
 
-    const target = findStepTarget(step);
+    const target = findStepTarget(step, exclude);
     target?.scrollIntoView({
       block: "nearest",
       behavior: reduced ? "auto" : "smooth",
@@ -102,7 +115,7 @@ export function OnboardingTour({
     let frame = 0;
     let lastKey = "";
     const syncPosition = () => {
-      const current = findStepTarget(step);
+      const current = findStepTarget(step, rootRef.current);
       const panel = panelRef.current;
       const panelWidth = panel?.offsetWidth ?? Math.min(400, window.innerWidth - 32);
       const panelHeight = panel?.offsetHeight ?? 280;
@@ -204,6 +217,7 @@ export function OnboardingTour({
     <div
       className="fixed inset-0 z-[260]"
       data-testid="onboarding-tour"
+      ref={rootRef}
       onMouseDown={(event) => {
         // 中键默认行为是自动滚动（autoscroll），会让引导下的页面滚走。
         // 定位每帧同步后位置不会错，但滚动本身对引导毫无意义，直接屏蔽。
