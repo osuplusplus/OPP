@@ -43,6 +43,21 @@ function renderPage() {
 afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); resetManiaSimilaritySessionForTests(); });
 
 describe("mania similarity workspace", () => {
+  it("offers the Mania archive, a manual fallback and the matching directory example", async () => {
+    vi.spyOn(desktopApi, "getSimilarityIndexStatus").mockResolvedValue({ ...ready, state: "unconfigured", directory: null });
+    const open = vi.spyOn(desktopApi, "openExternal").mockRejectedValueOnce(new Error("No browser")).mockResolvedValue(undefined);
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "下载数据集" }));
+    const url = "https://github.com/osuplusplus/osu-difficulty-lab/releases/download/v0.3.0/osu-mania-dataset-1.0.zip";
+    expect(open).toHaveBeenCalledWith(url);
+    expect(await screen.findByRole("alert")).toHaveTextContent(url);
+    expect(screen.getByRole("figure")).toHaveTextContent("mania-metadata.sqlite");
+    fireEvent.click(screen.getByRole("button", { name: "GitHub 发布页" }));
+    expect(open).toHaveBeenLastCalledWith("https://github.com/osuplusplus/osu-difficulty-lab/releases/tag/v0.3.0");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it.each(["更换目录", "重新校验"])("refreshes both recommendation stages after %s", async (action) => {
     const user = userEvent.setup();
     const directory = action === "更换目录" ? "D:/mania-1.0" : ready.directory;

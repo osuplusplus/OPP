@@ -31,6 +31,35 @@ function renderPage() {
 afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); resetStandardSimilaritySessionForTests(); });
 
 describe("standard similarity workspace", () => {
+  it("guides first-time setup from the Standard download to a verified directory", async () => {
+    vi.spyOn(desktopApi, "getSimilarityIndexStatus").mockResolvedValue({ ...ready, state: "unconfigured", directory: null, message: "尚未配置本地相似谱面索引。" });
+    const open = vi.spyOn(desktopApi, "openExternal").mockResolvedValue(undefined);
+    vi.spyOn(desktopApi, "chooseDirectory").mockResolvedValue(ready.directory);
+    const configure = vi.spyOn(desktopApi, "configureSimilarityIndex").mockResolvedValue(ready);
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "下载数据集" }));
+    expect(open).toHaveBeenCalledWith("https://github.com/osuplusplus/osu-difficulty-lab/releases/download/v0.3.0/osu-difficulty-lab-dataset-v0.3.0.zip");
+    expect(screen.getByRole("figure")).toHaveTextContent("metadata.sqlite");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "选择数据集目录" }));
+    expect(await screen.findByText(/索引已就绪/)).toBeInTheDocument();
+    expect(configure).toHaveBeenCalledWith("osu", ready.directory);
+  });
+
+  it("keeps the failed directory and diagnostic visible until a retry succeeds", async () => {
+    vi.spyOn(desktopApi, "getSimilarityIndexStatus")
+      .mockResolvedValueOnce({ ...ready, state: "invalid", message: "缺少 metadata.sqlite" })
+      .mockResolvedValue(ready);
+    renderPage();
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("D:/index");
+    expect(alert).toHaveTextContent("缺少 metadata.sqlite");
+    fireEvent.click(screen.getByRole("button", { name: "重新校验" }));
+    expect(await screen.findByText(/索引已就绪/)).toBeInTheDocument();
+  });
+
   it("reserves a fresh dataset generation only for explicit revalidation", async () => {
     vi.spyOn(desktopApi, "getSimilarityIndexStatus").mockResolvedValue(ready);
     const configure = vi.spyOn(desktopApi, "configureSimilarityIndex").mockResolvedValue(ready);

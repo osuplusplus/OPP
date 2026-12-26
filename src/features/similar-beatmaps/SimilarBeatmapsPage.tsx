@@ -1,7 +1,7 @@
 /* eslint-disable react-refresh/only-export-components */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { ExternalLink, FolderOpen, RefreshCw } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
 import { useMode } from "../../app/ModeContext";
@@ -21,18 +21,14 @@ import { ManiaSimilarBeatmapsPage } from "./ManiaSimilarBeatmapsPage";
 import { onlineBeatmapRouteForSimilarityResult, parseSimilarityLaunch } from "./navigation";
 import { excludeTodayRecommendedResults, getFilterTodayRecommended, getTodayRecommendationHistory, getTodayRecommendedBeatmapIds, recordDisplayedRecommendation, setFilterTodayRecommended, type RecommendationHistoryEntry } from "./recommendationHistory";
 import { SimilarityAdvancedPanel } from "./SimilarityAdvancedPanel";
+import { SimilarityDatasetSetup } from "./SimilarityDatasetSetup";
 import { SimilarityFilterSliders } from "./SimilarityFilterSliders";
 import { RecommendationHistoryControls, SimilarityHistoryDialog, SimilarityHome, SimilarityMessage, SimilaritySearch, SimilarityStage } from "./SimilarityWorkspace";
-import { matchesCandidateFilters, resolveSimilarityWeighting, similarityIndexStateCopy } from "./viewModel";
+import { matchesCandidateFilters, resolveSimilarityWeighting } from "./viewModel";
 
 interface StandardSession { request: OsuSimilarityQueryRequest; response: OsuSimilarityQueryResponse | null; recommendation: OsuSimilarityRecommendationResponse | null; selectedId: number | null; }
 let standardSession: StandardSession | null = null;
 export function resetStandardSimilaritySessionForTests() { standardSession = null; }
-
-function IndexUnavailable({ status, busy, onChoose, onRetry }: { status: SimilarityIndexStatus; busy: boolean; onChoose: () => void; onRetry: () => void }) {
-  const copy = similarityIndexStateCopy[status.state as Exclude<SimilarityIndexStatus["state"], "ready">];
-  return <EmptyState action={<div className="flex justify-center gap-2"><Button type="button" variant="primary" onClick={onChoose} disabled={busy}><FolderOpen size={16} />选择索引目录</Button><Button type="button" onClick={onRetry} disabled={busy}><RefreshCw size={16} />重新校验</Button></div>} description={`${copy.description}${status.message ? ` ${status.message}` : ""}`} icon={<a aria-label="下载相似谱面索引" href="https://github.com/osuplusplus/osu-difficulty-lab/releases" rel="noreferrer" target="_blank"><ExternalLink size={22} /></a>} title={copy.title} />;
-}
 
 function mergeRecommendation(current: OsuSimilarityRecommendationResponse | null, next: OsuSimilarityRecommendationResponse) {
   if (!current) return next;
@@ -71,7 +67,7 @@ function StandardSimilarBeatmapsPage() {
   const previewVolume = settings.data?.preview_volume ?? 65;
   const preferences = useMemo(() => ({ ...defaultSimilarityPreferences, ...settings.data?.similarity_preferences, advanced_enabled: true, manual_weights: { ...defaultSimilarityPreferences.manual_weights, ...settings.data?.similarity_preferences?.manual_weights } }), [settings.data?.similarity_preferences]);
   const effectiveWeighting = resolveSimilarityWeighting(request, preferences);
-  const status = statusQuery.data ?? ({ ruleset: "osu", state: "unconfigured", directory: null, record_count: null, analyzer_version: null, normalization_version: null, algorithm_id: null, data_cutoff_at: null, supports_dynamic_weighting: false, records_by_key_count: null, message: statusQuery.error ? errorMessage(statusQuery.error) : "" } satisfies SimilarityIndexStatus);
+  const status = statusQuery.data ?? ({ ruleset: "osu", state: "unconfigured", directory: null, record_count: null, analyzer_version: null, normalization_version: null, algorithm_id: null, data_cutoff_at: null, supports_dynamic_weighting: false, records_by_key_count: null, message: "" } satisfies SimilarityIndexStatus);
   const allResults = useMemo(() => recommendation?.results ?? response?.results ?? [], [recommendation, response]);
   const results = useMemo(() => allResults.filter((result) => matchesCandidateFilters(result.base, result.star_rating, request.filters)), [allResults, request.filters]);
   const selected = results.find((result) => result.beatmap_id === selectedId) ?? results[0] ?? null;
@@ -141,9 +137,10 @@ function StandardSimilarBeatmapsPage() {
   }
 
   async function chooseIndex() {
-    const directory = await desktopApi.chooseDirectory("选择相似谱面索引目录", status.directory ?? undefined); if (!directory) return;
-    setNotice(null);
     try {
+      const directory = await desktopApi.chooseDirectory("选择相似谱面索引目录", status.directory ?? undefined);
+      if (!directory) return;
+      setNotice(null);
       await statusQuery.configure(directory);
       resetResultState();
       await queryClient.invalidateQueries({ queryKey: settingsQueryKey });
@@ -166,7 +163,17 @@ function StandardSimilarBeatmapsPage() {
   function openOnline(result: SimilarityResult) { standardSession = { request, response, recommendation, selectedId: result.beatmap_id }; navigate(onlineBeatmapRouteForSimilarityResult(result), { state: { returnTo: "/online/similar" } }); }
 
   if (statusQuery.isLoading) return <><PageHeader title="相似谱面" description="正在检查本地相似谱面索引。" /><EmptyState title="正在校验本地索引" description="正在以只读方式检查本机配置。" icon={<RefreshCw className="animate-spin" size={22} />} /></>;
-  if (status.state !== "ready") return <><PageHeader title="相似谱面" description="从本地私有索引中寻找特征相近的 osu!standard 谱面。" />{notice ? <p className="online-notice" role="alert">{notice}</p> : null}<IndexUnavailable status={status} busy={statusQuery.isFetching} onChoose={() => void chooseIndex()} onRetry={() => void statusQuery.refetch()} /></>;
+  if (status.state !== "ready") {
+    return (
+      <SimilarityDatasetSetup
+        status={status}
+        busy={statusQuery.isFetching}
+        notice={notice ?? (statusQuery.error ? errorMessage(statusQuery.error) : null)}
+        onChoose={() => void chooseIndex()}
+        onRetry={() => { setNotice(null); void statusQuery.refetch(); }}
+      />
+    );
+  }
 
   const busy = statusQuery.isFetching || similarityQuery.isPending || similarityRecommendation.isPending;
   const showHome = !response && !recommendation;

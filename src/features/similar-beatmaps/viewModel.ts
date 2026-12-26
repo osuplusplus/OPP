@@ -7,30 +7,13 @@ import type {
 } from "../../shared/types/osu";
 import { manualWeightingFromPreferences } from "./defaults";
 
-export const similarityIndexStateCopy: Record<
-  Exclude<SimilarityIndexStatus["state"], "ready">,
-  { title: string; description: string }
+export const similarityIndexRecovery: Record<
+  Exclude<SimilarityIndexStatus["state"], "ready" | "unconfigured" | "unsupported">,
+  string
 > = {
-  unconfigured: {
-    title: "本地索引未配置",
-    description: "请选择一个兼容的本地索引目录。相似谱面功能只会在本机以只读方式使用该目录。",
-  },
-  missing: {
-    title: "本地索引目录不可用",
-    description: "此前选择的目录已移动或删除，请重新选择目录或重新校验。",
-  },
-  invalid: {
-    title: "本地索引校验失败",
-    description: "目录中的必要文件缺失、校验值不一致，或索引内容已损坏。请查看索引说明并取得与当前运行时匹配的版本，或重新校验。",
-  },
-  incompatible: {
-    title: "本地索引版本不兼容",
-    description: "该索引使用的分析器、归一化器或索引格式与当前版本不兼容。",
-  },
-  unsupported: {
-    title: "当前模式暂不支持相似谱面",
-    description: "请切换到 osu!standard 或 osu!mania 后再使用相似谱面。",
-  },
+  missing: "找不到原来的数据集。请恢复原目录后重新校验，或选择新目录。",
+  invalid: "数据集校验失败。请对照目录示例检查所选层级，缺少文件时请重新完整解压。",
+  incompatible: "数据集版本不兼容。请下载当前模式的数据集，解压到新目录后重新选择。",
 };
 
 export function matchesCandidateFilters(
