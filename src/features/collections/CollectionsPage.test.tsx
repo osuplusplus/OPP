@@ -79,22 +79,10 @@ it("reads the explicitly selected lazer source and exposes source errors", async
   expect(desktopApi.previewCollectionRefresh).toHaveBeenCalledWith("lazer");
   expect(await screen.findByText("未配置 osu!lazer 数据目录")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "导出给 lazer" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "如何导入 lazer" })).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "补齐并写回 Stable" })).toBeInTheDocument();
   // 模式选择收进导入/导出弹窗，绝不直接平铺在收藏夹主工具栏。
   expect(screen.queryByRole("group", { name: "导入模式范围" })).not.toBeInTheDocument();
-  client.clear();
-});
-
-it("describes the Stable import flow and restores focus to the help button", async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(<QueryClientProvider client={client}><MemoryRouter><CollectionsPage /></MemoryRouter></QueryClientProvider>);
-  const user = userEvent.setup();
-  const help = screen.getByRole("button", { name: "如何导入 lazer" });
-  await user.click(help);
-  expect(screen.getByRole("dialog", { name: "如何导入 lazer" })).toHaveAccessibleDescription(/Realm/);
-  expect(screen.getByText("collection.db")).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "知道了" }));
-  await waitFor(() => expect(help).toHaveFocus());
   client.clear();
 });
 
@@ -182,7 +170,8 @@ it("passes the lazer backup and download options to the native export", async ()
   render(<QueryClientProvider client={client}><MemoryRouter><CollectionsPage /></MemoryRouter></QueryClientProvider>);
   await screen.findByRole("button", { name: "打开收藏夹 网易云歌单" });
   await userEvent.click(screen.getByRole("button", { name: "导出给 lazer" }));
-  expect(await screen.findByText("选择要导出到 lazer 的收藏夹")).toBeInTheDocument();
+  expect(await screen.findByRole("dialog", { name: "选择要导出到 lazer 的收藏夹" }))
+    .toHaveAccessibleDescription(/首次设置向导.*子目录.*「谱面」和「收藏夹」/);
   await userEvent.click(screen.getByRole("button", { name: "选择导出目录" }));
   await waitFor(() => expect(desktopApi.exportLazerBundle).toHaveBeenCalledWith(
     "/home/player/export",

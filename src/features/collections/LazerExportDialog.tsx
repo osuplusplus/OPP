@@ -54,7 +54,7 @@ export function LazerExportDialog({
   return (
     <AppDialog
       closeDisabled={busy}
-      description="将在所选位置创建新的导入目录，并一并打包谱面。lazer 的设置向导会先导入谱面，再按名称合并收藏夹。"
+      description="导出后，在 osu!lazer 设置中打开「首次设置向导」，进入「导入」，选择 OPP 新建的子目录，勾选「谱面」和「收藏夹」。lazer 会合并同名收藏夹。"
       footer={
         <>
           <Button disabled={busy} onClick={onCancel} variant="ghost">取消</Button>

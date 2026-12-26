@@ -7,7 +7,6 @@ import { useBeforeUnload, useLocation, useNavigate } from "react-router-dom";
 import {
   FileInput,
   FolderPlus,
-  CircleHelp,
   RefreshCw,
   Save,
   Share2,
@@ -120,8 +119,6 @@ export function CollectionsPage() {
   const collections = useCollectionSummaries();
   const refreshCollections = useRefreshCollections();
   const [manageOpen, setManageOpen] = useState(false);
-  const [lazerHelpOpen, setLazerHelpOpen] = useState(false);
-  const lazerHelpButton = useRef<HTMLButtonElement>(null);
   const [name, setName] = useState("");
   const [shareCode, setShareCode] = useState("");
   const [preview, setPreview] = useState<CollectionSharePreview | null>(null);
@@ -363,7 +360,7 @@ export function CollectionsPage() {
       const missingHint = result.missing_maps ? `；${result.missing_maps} 个难度未找到对应文件` : "";
       const skippedHint = result.skipped_entries ? `；${result.skipped_entries} 个条目缺少 MD5` : "";
       setNotice(
-        `已导出 ${result.written_folders} 个收藏夹和 ${result.copied_sets} 个谱面集到 ${result.directory}${downloadHint}${archiveHint}${missingHint}${skippedHint}。请在 osu!lazer 设置向导中选择此目录。`,
+        `已导出 ${result.written_folders} 个收藏夹和 ${result.copied_sets} 个谱面集到 ${result.directory}${downloadHint}${archiveHint}${missingHint}${skippedHint}。请在 osu!lazer 的「首次设置向导」中选择此目录，导入「谱面」和「收藏夹」。`,
       );
     } catch (caught) {
       setNotice((caught as CommandError).message ?? String(caught));
@@ -391,24 +388,7 @@ export function CollectionsPage() {
       <Button disabled={busy} onClick={() => void refresh("lazer")} size="sm" variant="secondary"><RefreshCw className="size-3.5" />读取 lazer</Button>
       <Button disabled={busy} onClick={() => setLazerExportOpen(true)} size="sm" variant="secondary"><Share2 className="size-3.5" />导出给 lazer</Button>
       <Button disabled={busy} loading={busy} onClick={() => setStableExportOpen(true)} size="sm" variant="secondary"><Save className="size-3.5" />补齐并写回 Stable</Button>
-      <Button onClick={(event) => { lazerHelpButton.current = event.currentTarget; setLazerHelpOpen(true); }} size="sm" variant="secondary"><CircleHelp className="size-3.5" />如何导入 lazer</Button>
     </>} />
-    <AppDialog
-      open={lazerHelpOpen}
-      onOpenChange={setLazerHelpOpen}
-      onCloseAutoFocus={(event) => { event.preventDefault(); lazerHelpButton.current?.focus(); }}
-      title="如何导入 lazer"
-      description="lazer 将收藏夹存放在游戏管理的 Realm 数据库中。直接修改可能和游戏写入冲突，因此 OPP 只读取 lazer 收藏夹。"
-      footer={<Button onClick={() => setLazerHelpOpen(false)}>知道了</Button>}
-    >
-      <ol className="list-decimal space-y-2 pl-5 text-sm leading-6 text-slate-300">
-        <li>退出 osu!stable，在 OPP 点击「补齐并写回 Stable」，等待写回完成。</li>
-        <li>打开 osu!lazer，在设置顶部运行「首次设置向导」，进入「导入」页面。</li>
-        <li>选择包含 <code>collection.db</code> 的 osu!stable 安装目录，勾选「收藏夹」。如果 lazer 中还没有对应谱面，也勾选「谱面」。</li>
-        <li>点击「从旧版本导入内容」，完成后在 lazer 的「管理收藏夹」中查看结果。</li>
-      </ol>
-      <p className="mt-4 text-sm leading-6 text-slate-400">lazer 会合并同名收藏夹。Stable 中删除的条目需要在 lazer 中手动移除。</p>
-    </AppDialog>
     {notice ? <NotificationCard className="fixed bottom-5 left-1/2 z-[100] -translate-x-1/2" description={notice} onClose={() => setNotice(null)} title="收藏夹提示" tone="info" /> : null}
     <Dialog.Root open={manageOpen} onOpenChange={setManageOpen}><Dialog.Portal><Dialog.Overlay data-opp-motion="scrim" className="collection-dialog-overlay" /><Dialog.Content data-opp-motion="dialog" className="collection-modal"><Dialog.Title>新建与导入</Dialog.Title><Dialog.Description>创建自己的收藏夹，或导入分享码和谱面压缩包。</Dialog.Description>
       <form onSubmit={(event) => { event.preventDefault(); void create().catch((error) => setNotice(String(error))); }}><label className="text-sm">收藏夹名称<input className="mt-2" value={name} onChange={(e) => setName(e.target.value)} placeholder="我的练习曲包" maxLength={120} /></label><Button className="mt-3" disabled={busy || !name.trim()} type="submit">创建收藏夹</Button></form>
